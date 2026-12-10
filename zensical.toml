@@ -19,6 +19,13 @@ nav = [
   ] },
   { "Decisions" = [
     "adr/index.md",
+    "adr/0000-template.md",
+    "adr/0001-microkernel-and-capabilities.md",
+    "adr/0002-rust-core-with-c-asm-hal.md",
+    "adr/0003-verification-with-lean-and-aeneas.md",
+    "adr/0004-riscv64-first.md",
+    "adr/0005-single-core-sequential-kernel.md",
+    "adr/0006-licensing.md",
   ] },
   { "Specification" = [
     "spec/index.md",

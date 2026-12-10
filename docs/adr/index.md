@@ -1,4 +1,19 @@
 # Architecture decision records
 
-!!! info "Stub"
-    Index of ADRs. Each decision lives in its own numbered file.
+One file per significant design decision. Copy [the template](0000-template.md),
+number it with the next free number, and never rewrite history: to change a
+decision, write a new ADR and mark the old one *superseded*.
+
+| ADR | Title | Status |
+|---|---|---|
+| [0001](0001-microkernel-and-capabilities.md) | Microkernel with capability-based access control | accepted |
+| [0002](0002-rust-core-with-c-asm-hal.md) | Rust core with a C/assembly hardware layer | accepted |
+| [0003](0003-verification-with-lean-and-aeneas.md) | Verification with Lean 4 and Aeneas, safe-Rust core | accepted |
+| [0004](0004-riscv64-first.md) | RISC-V 64 first, QEMU `virt` as reference platform | accepted |
+| [0005](0005-single-core-sequential-kernel.md) | Single-core, sequential kernel first | proposed |
+| [0006](0006-licensing.md) | Licensing: GPLv3 kernel, licensing of libraries open | proposed |
+
+!!! note "About the statuses"
+    ADRs 0001 to 0004 record decisions already visible in the README and the code.
+    0005 and 0006 are proposals; change them to *accepted* (or rewrite them) once you
+    have decided.
