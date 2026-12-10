@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install cross toolchain and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-riscv64-linux-gnu binutils-riscv64-linux-gnu qemu-system-misc make
+
+      - name: Install pinned Rust toolchain
+        # rust-toolchain.toml selects the version, target and components.
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          riscv64-linux-gnu-gcc --version | head -1
+          qemu-system-riscv64 --version | head -1
+
+      - name: Format check
+        run: make fmt-check
+
+      - name: Clippy (report only for now, see docs/dev/ci.md)
+        run: make clippy
+
+      - name: Build kernel
+        run: make
+
+      - name: Boot smoke test under QEMU
+        run: make smoke

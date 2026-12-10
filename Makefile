@@ -28,7 +28,7 @@ OBJS = \
 	$(BUILD_DIR)/plat_hardware.o \
 	$(BUILD_DIR)/ping_pong.o
 
-.PHONY: all rust run clean
+.PHONY: all rust run smoke fmt-check clippy clean
 
 all: $(KERNEL_ELF)
 
@@ -60,6 +60,16 @@ $(KERNEL_ELF): rust $(OBJS) $(LDSCRIPT)
 
 run: $(KERNEL_ELF)
 	$(QEMU) -machine virt -nographic -kernel $(KERNEL_ELF)
+
+# Boot under QEMU for a few seconds and check the PING/PONG output.
+smoke: $(KERNEL_ELF)
+	QEMU=$(QEMU) KERNEL=$(KERNEL_ELF) scripts/smoke-test.sh
+
+fmt-check:
+	$(CARGO) fmt --manifest-path src/kernel/Cargo.toml --check
+
+clippy:
+	$(CARGO) clippy --manifest-path src/kernel/Cargo.toml --target $(RUST_TARGET)
 
 clean:
 	rm -rf $(BUILD_DIR)
