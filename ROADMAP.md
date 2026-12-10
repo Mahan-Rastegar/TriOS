@@ -1,0 +1,37 @@
+# Roadmap
+
+TriOS aims to be a capability-based, formally verified microkernel for RISC-V 64,
+on which compatibility layers for POSIX, Linux, BSD and Redox applications can
+later be built in user space.
+
+Each phase ends with a working, demonstrable system, tagged in git. A phase
+is complete only when its exit check passes and its documentation is written.
+
+| Phase | Name | Outcome |
+|---|---|---|
+| 0 | Foundations and repo hygiene | pinned toolchain, CI, docs skeleton, design decisions recorded |
+| 1 | Solid bare-metal baseline | defined syscall ABI, user faults do not crash the kernel, host and QEMU tests |
+| 2 | Memory management | frame allocator, Sv39 paging, per-process address spaces |
+| 3 | Processes, threads, user mode | ELF loader, real user programs, priorities, blocking |
+| 4 | Capabilities and IPC | capability table, endpoints, synchronous IPC, untyped memory, fault forwarding |
+| 5 | Formal verification v1 | Lean model, Aeneas extraction, first proofs (scheduler, capabilities, IPC) |
+| 6 | User-space servers and drivers | init, console, pager, process server, virtio-blk, filesystem and VFS servers |
+| 7 | POSIX layer | libc port, `fork`/`exec` emulation, signals, threads, shell and utilities |
+| 8 | Compatibility personalities | Linux riscv64 binary compatibility, BSD and Redox source compatibility |
+| 9 | Hardening, SMP, performance | benchmarks, big-kernel-lock multicore, fuzzing, publication |
+
+Phase 5 starts in parallel with Phases 3 and 4: specify and prove each piece
+while it is still small.
+
+## Design rules that apply to every phase
+
+1. Keep the kernel small. If something can live in user space, it does.
+2. The verified Rust core is safe Rust; `unsafe` is confined to the C/assembly boundary,
+   which is listed explicitly in the HAL contract.
+3. No kernel heap. Kernel objects are carved out of untyped memory handed to the root task.
+4. The kernel is sequential (one entry at a time) until a multicore design is specified.
+5. Every design decision gets an ADR in `docs/adr/`.
+
+## Current status
+
+Phase 0 in progress. See `docs/` for the detailed task plan per phase.
