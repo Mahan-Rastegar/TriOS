@@ -1,0 +1,4 @@
+.git
+build/
+src/kernel/target/
+site/

@@ -1,0 +1,10 @@
+{
+  "name": "TriOS",
+  "build": { "dockerfile": "../Dockerfile", "context": ".." },
+  "remoteUser": "ubuntu",
+  "customizations": {
+    "vscode": {
+      "extensions": ["rust-lang.rust-analyzer", "leanprover.lean4"]
+    }
+  }
+}

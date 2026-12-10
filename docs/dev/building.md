@@ -56,3 +56,15 @@ alternate on a timer tick):
   inside the repository to trigger installation of the pinned toolchain.
 * Blank screen after `make run`: OpenSBI should print its banner first. If it
   does not, check `qemu-system-riscv64 --version` (use 7.0 or newer).
+
+## Using the development container
+
+If you prefer not to install anything locally:
+
+```sh
+docker build -t trios-dev .
+docker run --rm -it -v "$PWD":/work -w /work trios-dev make run
+```
+
+The same `Dockerfile` backs `.devcontainer/devcontainer.json` for VS Code
+"Reopen in Container", and is what CI should be kept consistent with.
