@@ -1,18 +1,55 @@
 [project]
-site_url = "https://www.example.com/"
-site_name = "Documentation"
-# site_description = "Your project description"
-# site_author = "Your name"
+site_url = "https://mahan-rastegar.github.io/TriOS/"
+site_name = "TriOS"
+site_description = "A research microkernel for RISC-V 64, built around a small Rust core and aimed at formal verification in Lean 4."
+site_author = "Mahan Rastegar"
 
 # copyright = "Copyright &copy; 2026 Your name"
 
-# repo_url = "https://github.com/user/repo"
-# repo_name = "user/repo"
-# edit_uri = "edit/main/docs/"
+repo_url = "https://github.com/Mahan-Rastegar/TriOS"
+repo_name = "Mahan-Rastegar/TriOS"
+edit_uri = "edit/master/docs/"
 
 nav = [
-  { "Get started" = "index.md" },
-  { "Markdown in 5min" = "markdown.md" },
+  { "Home" = "index.md" },
+  { "Vision" = [
+    "vision/goals-and-non-goals.md",
+    "vision/comparison-with-other-kernels.md",
+    "vision/glossary.md",
+  ] },
+  { "Decisions" = [
+    "adr/index.md",
+  ] },
+  { "Specification" = [
+    "spec/index.md",
+  ] },
+  { "Kernel" = [
+    "kernel/index.md",
+  ] },
+  { "User space" = [
+    "userspace/index.md",
+  ] },
+  { "Compatibility" = [
+    "compat/index.md",
+  ] },
+  { "Verification" = [
+    "verification/index.md",
+    "verification/claims.md",
+    "verification/hal-contract.md",
+  ] },
+  { "Development" = [
+    "dev/building.md",
+    "dev/ci.md",
+  ] },
+  { "Study" = [
+    "study/index.md",
+  ] },
+  { "Devlog" = [
+    "devlog/index.md",
+  ] },
+  { "Research" = [
+    "research/index.md",
+  ] },
 ]
 
 # extra_css = ["stylesheets/extra.css"]
