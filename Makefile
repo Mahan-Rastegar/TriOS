@@ -8,9 +8,13 @@ RUST_LIB    = src/kernel/target/$(RUST_TARGET)/release/libtrios_kernel.a
 
 LDSCRIPT    = src/arch/riscv/linker.lds
 
+# Platform: QEMU's "virt" machine (16550 UART, PLIC, CLINT via SBI).
+# Spike could become a second platform later; it would live in plat/spike.
+PLAT        = qemu-virt
+
 CFLAGS      = -march=rv64gc -mabi=lp64d -mcmodel=medany \
               -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -Wall -Wextra -O2 \
-              -Iinclude/arch/riscv -Iinclude/plat/spike
+              -Iinclude/arch/riscv -Iinclude/plat/$(PLAT)
 
 ASFLAGS     = -march=rv64gc -mabi=lp64d -mcmodel=medany
 
@@ -43,7 +47,7 @@ $(BUILD_DIR)/arch_hardware.o: src/arch/riscv/machine/hardware.c
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/plat_hardware.o: src/plat/spike/machine/hardware.c
+$(BUILD_DIR)/plat_hardware.o: src/plat/$(PLAT)/machine/hardware.c
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
