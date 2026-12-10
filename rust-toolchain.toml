@@ -1,0 +1,11 @@
+# Pinned so that every machine (and CI) builds the kernel with the same compiler.
+# Bump deliberately, in its own commit, and re-run `make smoke` afterwards.
+#
+# Note: the Lean/Aeneas extraction pipeline (Phase 5) needs its own pinned
+# nightly for Charon. It will live in a separate toolchain file next to the
+# extraction crate so that this one stays on a stable release.
+[toolchain]
+channel = "1.97.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
+targets = ["riscv64gc-unknown-none-elf"]
