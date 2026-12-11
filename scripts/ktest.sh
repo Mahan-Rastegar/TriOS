@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Run the in-kernel test build under QEMU and check its verdict.
+#
+# The test kernel (make KTEST=1) runs user-mode checks, prints KTEST PASS or
+# KTEST FAIL, and powers QEMU off through the test finisher device, so QEMU's own
+# exit status is the verdict: 0 = pass, anything else = fail. A hang (for example
+# broken preemption) ends in the timeout and also fails.
+#
+# Environment overrides:
+#   QEMU     qemu binary    (default: qemu-system-riscv64)
+#   KERNEL   kernel ELF     (default: build-ktest/kernel.elf)
+#   TIMEOUT  seconds allowed (default: 20)
+set -u
+
+QEMU="${QEMU:-qemu-system-riscv64}"
+KERNEL="${KERNEL:-build-ktest/kernel.elf}"
+TIMEOUT="${TIMEOUT:-20}"
+
+if [ ! -f "$KERNEL" ]; then
+    echo "ktest: kernel image '$KERNEL' not found (run 'make ktest')" >&2
+    exit 2
+fi
+
+out="$(mktemp)"
+trap 'rm -f "$out"' EXIT
+
+timeout "$TIMEOUT" "$QEMU" -machine virt -nographic -kernel "$KERNEL" \
+    </dev/null >"$out" 2>&1
+rc=$?
+
+tr -d '\r' <"$out" >"$out.clean"
+mv "$out.clean" "$out"
+
+fail() {
+    echo "ktest: FAIL: $1" >&2
+    echo "---- serial output ----" >&2
+    cat "$out" >&2
+    exit 1
+}
+
+[ "$rc" -eq 124 ] && fail "timed out after ${TIMEOUT}s (hang or broken preemption)"
+[ "$rc" -ne 0 ] && fail "QEMU exited with status $rc"
+grep -aq 'KTEST PASS' "$out" || fail "no KTEST PASS line"
+grep -aq 'KTEST FAIL' "$out" && fail "kernel reported a failure"
+grep -aq 'KERNEL PANIC' "$out" && fail "kernel panic"
+grep -aqF 'thread 1 killed: scause=0x2' "$out" || fail "faulting thread was not reported killed"
+grep -aqF 'thread 3 exited with status 7' "$out" || fail "exiting thread was not reported"
+
+echo "ktest: OK"

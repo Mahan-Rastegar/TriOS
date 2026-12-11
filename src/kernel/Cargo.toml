@@ -9,6 +9,8 @@ crate-type = ["staticlib"]
 [features]
 # Print every trap and scheduling decision on the console (`make TRACE=1`).
 trace = []
+# In-kernel test build (`make ktest`): adds SYS_KTEST_DONE and powers QEMU off with a verdict.
+ktest = []
 
 [profile.dev]
 panic = "abort"

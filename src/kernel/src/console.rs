@@ -8,6 +8,15 @@ use core::fmt::{self, Write};
 
 extern "C" {
     fn plat_uart_putc(c: u8);
+    #[cfg_attr(not(feature = "ktest"), allow(dead_code))]
+    fn plat_poweroff(status: u32) -> !;
+}
+
+/// Stop QEMU with an exit status (0 = success). Used by the in-kernel tests.
+#[cfg_attr(not(feature = "ktest"), allow(dead_code))]
+pub fn poweroff(status: u32) -> ! {
+    // SAFETY: writes the QEMU test-finisher register in the HAL and never returns.
+    unsafe { plat_poweroff(status) }
 }
 
 /// Write one raw byte to the UART.

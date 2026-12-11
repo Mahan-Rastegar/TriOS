@@ -8,16 +8,30 @@ _Static_assert(__builtin_offsetof(TrapFrame, sstatus) == 264, "sstatus offset mi
 
 extern void trap_entry(void);
 extern void restore_user_context(TrapFrame *tf);
+#ifdef KTEST
+extern void user_ktest_check(void);
+extern void user_ktest_fault(void);
+extern void user_ktest_spin(void);
+extern void user_ktest_exit(void);
+#else
 extern void user_ping(void);
 extern void user_pong(void);
 extern void user_fault(void);
+#endif
 
 #define SCAUSE_S_EXTERNAL ((1ULL << 63) | 9)
 
 static const uint64_t user_entries[] = {
+#ifdef KTEST
+    (uint64_t)user_ktest_check,
+    (uint64_t)user_ktest_fault,
+    (uint64_t)user_ktest_spin,
+    (uint64_t)user_ktest_exit,
+#else
     (uint64_t)user_ping,
     (uint64_t)user_pong,
     (uint64_t)user_fault,
+#endif
 };
 
 static void hal_puts(const char *s) {
@@ -45,6 +59,10 @@ void hal_kernel_fault(uint64_t scause, uint64_t sepc, uint64_t stval, uint64_t r
     hal_puts("\r\n  ra=");    hal_puthex(ra);
     hal_puts("\r\n  t0=");    hal_puthex(t0);
     hal_puts("\r\n");
+#ifdef KTEST
+    hal_puts("KTEST FAIL: trap in kernel mode\r\n");
+    plat_poweroff(1);
+#endif
     for (;;) {
         asm volatile("wfi");
     }
@@ -53,6 +71,10 @@ void hal_kernel_fault(uint64_t scause, uint64_t sepc, uint64_t stval, uint64_t r
 /* Nothing left to run: say so and stop. Interrupts are off, so wfi never wakes. */
 static void hal_halt(void) {
     hal_puts("\r\n[kernel] no runnable threads, halting\r\n");
+#ifdef KTEST
+    hal_puts("KTEST FAIL: no runnable threads before the checker finished\r\n");
+    plat_poweroff(1);
+#endif
     for (;;) {
         asm volatile("wfi");
     }

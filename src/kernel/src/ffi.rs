@@ -51,6 +51,16 @@ pub extern "C" fn rust_kernel_handle_trap(
 
     report(event);
 
+    // In the test build, a broken scheduler invariant is a failed test.
+    #[cfg(feature = "ktest")]
+    {
+        // SAFETY: as above.
+        assert!(
+            unsafe { kernel().invariant_holds() },
+            "scheduler invariant broken"
+        );
+    }
+
     ktrace!("  -> run thread {}", action.next_thread_idx);
 
     action
@@ -61,6 +71,7 @@ fn report(event: Event) {
     match event {
         Event::None => {}
         Event::PutChar(byte) => console::putc(byte),
+        Event::KtestDone { code, dead_mask } => ktest_done(code, dead_mask),
         Event::UartInput(byte) => {
             let shown = if (0x20..0x7f).contains(&byte) {
                 byte as char
@@ -88,6 +99,30 @@ fn report(event: Event) {
         }
     }
 }
+
+/// Threads that the in-kernel test expects to be dead at the end: 1 (illegal
+/// instruction) and 3 (called `SYS_EXIT`), see `user/ktest.S`.
+#[cfg(feature = "ktest")]
+const KTEST_EXPECTED_DEAD_MASK: u32 = 0b1010;
+
+/// The test program has finished: print the verdict and power QEMU off with it.
+#[cfg(feature = "ktest")]
+fn ktest_done(code: u64, dead_mask: u32) {
+    if code == 0 && dead_mask == KTEST_EXPECTED_DEAD_MASK {
+        kprintln!("\nKTEST PASS");
+        console::poweroff(0);
+    }
+    kprintln!(
+        "\nKTEST FAIL: check {} failed, dead threads {:#b} (expected {:#b})",
+        code,
+        dead_mask,
+        KTEST_EXPECTED_DEAD_MASK
+    );
+    console::poweroff(1);
+}
+
+#[cfg(not(feature = "ktest"))]
+fn ktest_done(_code: u64, _dead_mask: u32) {}
 
 /// Pointer to the saved register frame of a thread, or null for a bad index.
 #[no_mangle]

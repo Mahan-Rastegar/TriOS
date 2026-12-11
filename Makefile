@@ -24,7 +24,17 @@ CFLAGS      = -march=rv64gc -mabi=lp64d -mcmodel=medany \
 
 ASFLAGS     = -march=rv64gc -mabi=lp64d -mcmodel=medany -Iinclude/abi -MMD -MP
 
+# `make KTEST=1 ...` builds the in-kernel test flavour in its own directory, so it never
+# mixes with the normal build (see docs/dev/testing.md).
+ifeq ($(KTEST),1)
+BUILD_DIR   = build-ktest
+FEATURES   += ktest
+CFLAGS     += -DKTEST
+USER_OBJS   = $(BUILD_DIR)/ktest.o
+else
 BUILD_DIR   = build
+USER_OBJS   = $(BUILD_DIR)/ping_pong.o $(BUILD_DIR)/fault.o
+endif
 KERNEL_ELF  = $(BUILD_DIR)/kernel.elf
 
 OBJS = \
@@ -32,10 +42,9 @@ OBJS = \
 	$(BUILD_DIR)/traps.o \
 	$(BUILD_DIR)/arch_hardware.o \
 	$(BUILD_DIR)/plat_hardware.o \
-	$(BUILD_DIR)/ping_pong.o \
-	$(BUILD_DIR)/fault.o
+	$(USER_OBJS)
 
-.PHONY: all rust run debug smoke test fmt-check clippy clean
+.PHONY: all rust run debug smoke ktest ktest-run test fmt-check clippy clean
 
 all: $(KERNEL_ELF)
 
@@ -65,6 +74,10 @@ $(BUILD_DIR)/ping_pong.o: user/ping_pong.S
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(ASFLAGS) -c $< -o $@
 
+$(BUILD_DIR)/ktest.o: user/ktest.S
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(ASFLAGS) -c $< -o $@
+
 $(BUILD_DIR)/fault.o: user/fault.S
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(ASFLAGS) -c $< -o $@
@@ -83,9 +96,19 @@ debug: $(KERNEL_ELF)
 smoke: $(KERNEL_ELF)
 	QEMU=$(QEMU) KERNEL=$(KERNEL_ELF) scripts/smoke-test.sh
 
-# Unit tests of the Rust core, run on the host (not under QEMU).
+# In-kernel tests: user-mode programs check the ABI, fault handling and preemption on
+# real (emulated) hardware; the kernel powers QEMU off with the verdict.
+ktest:
+	$(MAKE) KTEST=1 ktest-run
+
+ktest-run: $(KERNEL_ELF)
+	QEMU=$(QEMU) KERNEL=$(KERNEL_ELF) scripts/ktest.sh
+
+# Unit tests of the Rust core, run on the host (not under QEMU), with and without
+# the `ktest` feature (which adds one more system call).
 test:
 	$(CARGO) test --manifest-path src/kernel/Cargo.toml
+	$(CARGO) test --manifest-path src/kernel/Cargo.toml --features ktest
 
 fmt-check:
 	$(CARGO) fmt --manifest-path src/kernel/Cargo.toml --check
@@ -96,5 +119,5 @@ clippy:
 	$(CARGO) clippy --manifest-path src/kernel/Cargo.toml --all-targets -- -D warnings
 
 clean:
-	rm -rf $(BUILD_DIR)
+	rm -rf build build-ktest
 	$(CARGO) clean --manifest-path src/kernel/Cargo.toml

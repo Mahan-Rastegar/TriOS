@@ -6,7 +6,7 @@ TriOS is tested at three levels. Each level catches a different class of bug.
 |---|---|---|---|
 | 1. Host unit tests | `make test` | your computer | the pure Rust logic: scheduler, thread state machine, syscall results |
 | 2. Boot smoke test | `make smoke` | QEMU | the whole stack boots and the demo threads run |
-| 3. In-kernel tests | `make ktest` | QEMU | user-mode programs check the real syscall ABI, fault handling and preemption (added later in Phase 1) |
+| 3. In-kernel tests | `make ktest` | QEMU | user-mode programs check the real syscall ABI, fault handling and preemption |
 
 ## 1. Host unit tests
 
@@ -36,4 +36,26 @@ Guidelines:
 
 ## 2. Smoke test
 
-See [CI](ci.md). `make smoke` boots the kernel for a few seconds and checks the serial output.
+See [CI](ci.md). `make smoke` boots the normal kernel for a few seconds and checks the serial output
+(PING/PONG, the faulty thread being killed, and the echo of two typed characters).
+
+## 3. In-kernel tests (`make ktest`)
+
+Unit tests cannot show that the assembly, the trap path and the Rust core work together on real
+(emulated) hardware, so a separate **test flavour** of the kernel does that. `make ktest` builds it into
+`build-ktest/` (`KTEST=1`: cargo feature `ktest`, `-DKTEST`, and `user/ktest.S` instead of the demo threads):
+
+| Thread | Program | Purpose |
+|---|---|---|
+| 0 | `user_ktest_check` | checks the ABI from user mode: unassigned numbers give `ERR_NOSYS`, `PUTC` and `GETTID` results, all other registers (including `a7`) survive a call, yielding works |
+| 1 | `user_ktest_fault` | executes an illegal instruction and must be killed without harming the others |
+| 2 | `user_ktest_spin` | never yields: the checker can only get the CPU back through timer preemption |
+| 3 | `user_ktest_exit` | calls `SYS_EXIT(7)` |
+
+The checker finishes with `SYS_KTEST_DONE` (number 63, present only in this flavour). The kernel then also
+verifies that exactly threads 1 and 3 are dead, prints `KTEST PASS` or `KTEST FAIL: ...`, and powers QEMU off
+through QEMU's `sifive_test` finisher device, so **QEMU's exit status is the verdict**. A kernel panic, a trap in
+kernel mode or a broken scheduler invariant also end in a failing exit status, and a hang ends in the 20 s timeout.
+
+To add a check: append it to `user_ktest_check` with the next check number, using `EXPECT_RESULT` or
+`EXPECT_REG`; the number in `KTEST FAIL` tells you which one failed.

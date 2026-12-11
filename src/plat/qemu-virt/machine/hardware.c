@@ -30,3 +30,14 @@ uint32_t plat_plic_claim(void) {
 void plat_plic_complete(uint32_t irq_id) {
     *PLIC_S_CLAIM_COMPLETE_HART0 = irq_id;
 }
+
+void plat_poweroff(uint32_t status) {
+    if (status == 0) {
+        *TEST_FINISHER = TEST_FINISHER_PASS;
+    } else {
+        *TEST_FINISHER = (status << 16) | TEST_FINISHER_FAIL;
+    }
+    for (;;) {
+        asm volatile("wfi");
+    }
+}

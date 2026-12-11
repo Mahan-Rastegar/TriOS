@@ -48,3 +48,6 @@ jobs:
 
       - name: Boot smoke test under QEMU
         run: make smoke
+
+      - name: In-kernel tests under QEMU
+        run: make ktest

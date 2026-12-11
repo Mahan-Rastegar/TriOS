@@ -22,7 +22,14 @@
 
 #define TIMER_TICK_INTERVAL 1000000ULL  /* ~100ms on QEMU 10MHz timer */
 
+/* QEMU's test finisher (sifive_test): lets the guest end the emulation with an exit status. */
+#define TEST_FINISHER       ((volatile uint32_t *)0x100000ULL)
+#define TEST_FINISHER_PASS  0x5555u
+#define TEST_FINISHER_FAIL  0x3333u
+
 void plat_uart_putc(char c);
+/* Power QEMU off: status 0 exits with 0, anything else exits with that status. */
+void plat_poweroff(uint32_t status) __attribute__((noreturn));
 /* Next received byte, or -1 if none is waiting. */
 int plat_uart_getc(void);
 /* Ask the UART for an interrupt on every received byte. */

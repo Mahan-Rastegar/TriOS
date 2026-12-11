@@ -13,6 +13,10 @@
 #define SYS_EXIT      3   /* a0 = exit status; does not return                   */
 #define SYS_GETTID    4   /* returns the caller's thread id in a1                */
 
+/* Test builds only (`make ktest`): the checker reports its verdict. a0 = 0 for pass,
+ * otherwise the number of the failed check. Normal builds answer ERR_NOSYS. */
+#define SYS_KTEST_DONE 63
+
 /* 1..63: native TriOS calls. 64..: reserved for personality servers. */
 #define SYS_NATIVE_MAX      63
 #define SYS_PERSONALITY_MIN 64

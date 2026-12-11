@@ -49,6 +49,12 @@ pub enum Event {
     PutChar(u8),
     /// A byte arrived on the UART.
     UartInput(u8),
+    /// The in-kernel test program finished (`ktest` builds only). `dead_mask` has
+    /// bit `i` set when thread `i` is `Dead`.
+    KtestDone {
+        code: u64,
+        dead_mask: u32,
+    },
     /// A thread called `SYS_EXIT`.
     ThreadExited {
         tid: u32,
@@ -88,6 +94,8 @@ pub const SYS_PUTC: u64 = 1;
 pub const SYS_YIELD: u64 = 2;
 pub const SYS_EXIT: u64 = 3;
 pub const SYS_GETTID: u64 = 4;
+/// Only exists when built with the `ktest` feature; otherwise it is `ERR_NOSYS`.
+pub const SYS_KTEST_DONE: u64 = 63;
 
 pub const ERR_OK: u64 = 0;
 pub const ERR_NOSYS: u64 = 1;
@@ -197,6 +205,15 @@ impl KernelState {
         }
     }
 
+    /// Bit `i` is set when thread `i` is `Dead`.
+    pub fn dead_mask(&self) -> u32 {
+        self.threads
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.state == ThreadState::Dead)
+            .fold(0, |mask, (i, _)| mask | (1 << i))
+    }
+
     /// Mark the current thread `Dead`. The caller must reschedule afterwards.
     pub fn kill_current(&mut self) {
         self.threads[self.current].state = ThreadState::Dead;
@@ -257,10 +274,23 @@ impl KernelState {
                 (ERR_OK, 0)
             }
             SYS_GETTID => (ERR_OK, tid),
+            SYS_KTEST_DONE if cfg!(feature = "ktest") => {
+                event = Event::KtestDone {
+                    code: arg0,
+                    dead_mask: 0, // filled in below, once `thread` is no longer borrowed
+                };
+                (ERR_OK, 0)
+            }
             _ => (ERR_NOSYS, 0),
         };
         thread.frame.x[10] = error;
         thread.frame.x[11] = value;
+        if let Event::KtestDone { code, .. } = event {
+            event = Event::KtestDone {
+                code,
+                dead_mask: self.dead_mask(),
+            };
+        }
         (event, yield_cpu)
     }
 
@@ -478,7 +508,7 @@ mod tests {
 
     #[test]
     fn unknown_syscalls_fail_with_nosys_and_zero_value() {
-        for number in [0, 5, 63, 64, 65, 999, u64::MAX] {
+        for number in [0, 5, 62, 64, 65, 999, u64::MAX] {
             let mut k = kernel();
             let (_, out) = ecall(&mut k, number, 7);
             assert_eq!(out, Event::None, "syscall {number}");
@@ -542,6 +572,39 @@ mod tests {
     }
 
     #[test]
+    fn dead_mask_lists_dead_threads() {
+        let mut k = kernel_with(4);
+        assert_eq!(k.dead_mask(), 0);
+        k.threads[1].state = ThreadState::Dead;
+        k.threads[3].state = ThreadState::Dead;
+        assert_eq!(k.dead_mask(), 0b1010);
+    }
+
+    #[cfg(not(feature = "ktest"))]
+    #[test]
+    fn the_test_harness_call_does_not_exist_in_normal_builds() {
+        let mut k = kernel();
+        let (_, ev) = ecall(&mut k, SYS_KTEST_DONE, 0);
+        assert_eq!(ev, Event::None);
+        assert_eq!(result(&k, 0), (ERR_NOSYS, 0));
+    }
+
+    #[cfg(feature = "ktest")]
+    #[test]
+    fn the_test_harness_call_reports_the_code_and_dead_threads() {
+        let mut k = kernel_with(3);
+        k.threads[2].state = ThreadState::Dead;
+        let (_, ev) = ecall(&mut k, SYS_KTEST_DONE, 5);
+        assert_eq!(
+            ev,
+            Event::KtestDone {
+                code: 5,
+                dead_mask: 0b100
+            }
+        );
+    }
+
+    #[test]
     fn constants_match_the_shared_c_header() {
         let header = include_str!("../../../include/abi/trios_abi.h");
         let defined = |name: &str| -> u64 {
@@ -558,6 +621,7 @@ mod tests {
         assert_eq!(defined("SYS_YIELD"), SYS_YIELD);
         assert_eq!(defined("SYS_EXIT"), SYS_EXIT);
         assert_eq!(defined("SYS_GETTID"), SYS_GETTID);
+        assert_eq!(defined("SYS_KTEST_DONE"), SYS_KTEST_DONE);
         assert_eq!(defined("ERR_OK"), ERR_OK);
         assert_eq!(defined("ERR_NOSYS"), ERR_NOSYS);
         assert_eq!(defined("ERR_INVALID_ARG"), ERR_INVALID_ARG);

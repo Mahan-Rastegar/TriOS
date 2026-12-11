@@ -36,7 +36,7 @@ New codes are appended; existing values never change.
 | Range | Use |
 |---|---|
 | `0` | always invalid: a zeroed register must never mean something |
-| `1`-`63` | native TriOS calls |
+| `1`-`63` | native TriOS calls (`63` is `SYS_KTEST_DONE`, which exists only in the in-kernel test build; normal kernels answer `ERR_NOSYS`) |
 | `64` and above | reserved for personality servers (Linux, BSD, Redox compatibility, Phase 8) |
 
 Any number that is not assigned returns `ERR_NOSYS`; the calling thread keeps running.

@@ -23,11 +23,15 @@ Two GitHub Actions workflows live in `.github/workflows/`:
    into the serial console three seconds after boot (`[uart] rx 'H'`, which exercises the PLIC and the
    UART interrupt), and no `KERNEL PANIC` banner is printed.
 
+7. **`make ktest`**: builds the separate test flavour of the kernel and runs it under QEMU (see
+   [testing](testing.md)). The verdict is QEMU's exit status. Blocking.
+
 ## Running the same checks locally
 
 ```sh
 make fmt-check clippy
 make smoke          # builds first
+make ktest          # in-kernel tests
 TIMEOUT=15 MIN_COUNT=5 scripts/smoke-test.sh   # stricter, longer
 ```
 

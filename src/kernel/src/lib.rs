@@ -19,6 +19,12 @@ use core::panic::PanicInfo;
 fn panic(info: &PanicInfo) -> ! {
     // `info` prints the source location and the message.
     kprintln!("\n!KERNEL PANIC! {}", info);
+    #[cfg(feature = "ktest")]
+    {
+        kprintln!("KTEST FAIL: kernel panic");
+        console::poweroff(1);
+    }
+    #[cfg(not(feature = "ktest"))]
     loop {
         core::hint::spin_loop();
     }
