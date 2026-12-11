@@ -45,3 +45,17 @@ becomes a Lean theorem about the extracted code.
 
 `handle_trap(scause, stval)` returns a `HalAction` whose `next_thread_idx` tells the HAL
 which saved frame to resume. The HAL never decides who runs.
+
+## Faults and events
+
+A synchronous exception in user mode (anything except `ecall`) terminates the faulting
+thread and nothing else: the kernel must not be crashable by a user program. The demo thread
+`user/fault.S` does this on purpose, and the smoke test requires the kill message.
+
+The core reports what happened as an `Event` value (`PutChar`, `ThreadExited`, `ThreadKilled`)
+instead of printing; `ffi.rs` turns events into console lines. This keeps the core free of
+side effects.
+
+When the last runnable thread dies, `next_thread_idx` is `NO_THREAD` and the HAL prints
+`[kernel] no runnable threads, halting` and stops. A trap taken in *kernel* mode is different:
+it is a kernel bug and ends in `hal_kernel_fault` (see [debugging](../dev/debugging.md)).

@@ -32,7 +32,8 @@ OBJS = \
 	$(BUILD_DIR)/traps.o \
 	$(BUILD_DIR)/arch_hardware.o \
 	$(BUILD_DIR)/plat_hardware.o \
-	$(BUILD_DIR)/ping_pong.o
+	$(BUILD_DIR)/ping_pong.o \
+	$(BUILD_DIR)/fault.o
 
 .PHONY: all rust run debug smoke test fmt-check clippy clean
 
@@ -61,6 +62,10 @@ $(BUILD_DIR)/plat_hardware.o: src/plat/$(PLAT)/machine/hardware.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/ping_pong.o: user/ping_pong.S
+	@mkdir -p $(BUILD_DIR)
+	$(CC) $(ASFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/fault.o: user/fault.S
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(ASFLAGS) -c $< -o $@
 

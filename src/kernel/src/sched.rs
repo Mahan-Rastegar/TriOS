@@ -40,6 +40,27 @@ pub struct HalAction {
     pub ack_external_irq: u8,
 }
 
+/// Something worth telling the outside world about. The core returns it as data;
+/// the FFI layer decides how to print it (the core never touches the console).
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Event {
+    None,
+    /// Print this byte (`SYS_PUTC`).
+    PutChar(u8),
+    /// A thread called `SYS_EXIT`.
+    ThreadExited {
+        tid: u32,
+        status: u64,
+    },
+    /// A thread caused an exception in user mode and was terminated.
+    ThreadKilled {
+        tid: u32,
+        scause: u64,
+        sepc: u64,
+        stval: u64,
+    },
+}
+
 /// Size of the fixed thread table.
 pub const MAX_THREADS: usize = 8;
 
@@ -196,10 +217,10 @@ impl KernelState {
 
     /// Execute the system call that the current thread just made.
     ///
-    /// Returns the byte to print (if any) and whether the CPU should be given up.
+    /// Returns the event to report and whether the CPU should be given up.
     /// ABI: number in a7, argument in a0; result `a0 = error code`, `a1 = value`.
     /// Every other register is left untouched.
-    fn syscall(&mut self) -> (Option<u8>, bool) {
+    fn syscall(&mut self) -> (Event, bool) {
         let tid = self.current as u64;
         let thread = &mut self.threads[self.current];
         // Resume after the `ecall` instruction.
@@ -208,11 +229,11 @@ impl KernelState {
         let number = thread.frame.x[17];
         let arg0 = thread.frame.x[10];
 
-        let mut out_char = None;
+        let mut event = Event::None;
         let mut yield_cpu = false;
         let (error, value) = match number {
             SYS_PUTC => {
-                out_char = Some((arg0 & 0xFF) as u8);
+                event = Event::PutChar((arg0 & 0xFF) as u8);
                 (ERR_OK, 0)
             }
             SYS_YIELD => {
@@ -222,6 +243,10 @@ impl KernelState {
             SYS_EXIT => {
                 thread.exit_status = arg0;
                 thread.state = ThreadState::Dead;
+                event = Event::ThreadExited {
+                    tid: tid as u32,
+                    status: arg0,
+                };
                 (ERR_OK, 0)
             }
             SYS_GETTID => (ERR_OK, tid),
@@ -229,22 +254,39 @@ impl KernelState {
         };
         thread.frame.x[10] = error;
         thread.frame.x[11] = value;
-        (out_char, yield_cpu)
+        (event, yield_cpu)
     }
 
-    pub fn handle_trap(&mut self, scause: u64, _stval: u64) -> (HalAction, Option<u8>) {
-        let mut out_char: Option<u8> = None;
+    /// A synchronous exception in user mode other than a system call: the
+    /// thread is terminated, everything else carries on.
+    fn kill_faulting_thread(&mut self, scause: u64, stval: u64) -> Event {
+        let tid = self.current as u32;
+        let sepc = self.threads[self.current].frame.sepc;
+        self.kill_current();
+        Event::ThreadKilled {
+            tid,
+            scause,
+            sepc,
+            stval,
+        }
+    }
+
+    /// Handle one trap from user mode and decide who runs next.
+    ///
+    /// Traps taken in kernel mode never get here (see `traps.S`).
+    pub fn handle_trap(&mut self, scause: u64, stval: u64) -> (HalAction, Event) {
         let mut next_timer_cmp: u64 = 0;
 
-        let switch = if scause == SCAUSE_ECALL_FROM_U {
-            let (out, yield_cpu) = self.syscall();
-            out_char = out;
-            yield_cpu
+        let (event, switch) = if scause == SCAUSE_ECALL_FROM_U {
+            self.syscall()
         } else if scause == SCAUSE_SUPERVISOR_TIMER {
             next_timer_cmp = TIMER_TICK_INTERVAL;
-            true
+            (Event::None, true)
+        } else if scause & SCAUSE_INTERRUPT_BIT != 0 {
+            // An interrupt we did not enable: ignore it.
+            (Event::None, false)
         } else {
-            panic!("Unhandled trap");
+            (self.kill_faulting_thread(scause, stval), false)
         };
 
         let next_thread_idx = if switch || self.threads[self.current].state != ThreadState::Running
@@ -262,7 +304,7 @@ impl KernelState {
             ack_external_irq: 0,
         };
 
-        (action, out_char)
+        (action, event)
     }
 }
 
@@ -291,7 +333,7 @@ mod tests {
     }
 
     /// Make the current thread execute `ecall` with the given syscall id and a0.
-    fn ecall(k: &mut KernelState, id: u64, a0: u64) -> (HalAction, Option<u8>) {
+    fn ecall(k: &mut KernelState, id: u64, a0: u64) -> (HalAction, Event) {
         let cur = k.current;
         k.threads[cur].frame.x[17] = id;
         k.threads[cur].frame.x[10] = a0;
@@ -330,7 +372,7 @@ mod tests {
     fn putc_outputs_low_byte_and_skips_the_ecall() {
         let mut k = kernel();
         let (action, out) = ecall(&mut k, SYS_PUTC, 0x1_41);
-        assert_eq!(out, Some(0x41));
+        assert_eq!(out, Event::PutChar(0x41));
         assert_eq!(k.threads[0].frame.sepc, ENTRY0 + 4);
         assert_eq!(action.next_thread_idx, 0);
         assert_eq!(action.next_timer_cmp, 0);
@@ -407,7 +449,7 @@ mod tests {
         for number in [0, 5, 63, 64, 65, 999, u64::MAX] {
             let mut k = kernel();
             let (_, out) = ecall(&mut k, number, 7);
-            assert_eq!(out, None, "syscall {number}");
+            assert_eq!(out, Event::None, "syscall {number}");
             assert_eq!(result(&k, 0), (ERR_NOSYS, 0), "syscall {number}");
             assert_eq!(k.threads[0].state, ThreadState::Running);
         }
@@ -439,7 +481,8 @@ mod tests {
     #[test]
     fn exit_kills_the_caller_records_the_status_and_reschedules() {
         let mut k = kernel();
-        let (a, _) = ecall(&mut k, SYS_EXIT, 42);
+        let (a, ev) = ecall(&mut k, SYS_EXIT, 42);
+        assert_eq!(ev, Event::ThreadExited { tid: 0, status: 42 });
         assert_eq!(k.threads[0].state, ThreadState::Dead);
         assert_eq!(k.threads[0].exit_status, 42);
         assert_eq!(a.next_thread_idx, 1);
@@ -492,17 +535,73 @@ mod tests {
     fn timer_interrupt_rotates_and_rearms_the_timer() {
         let mut k = kernel();
         let (a, out) = k.handle_trap(SCAUSE_SUPERVISOR_TIMER, 0);
-        assert_eq!(out, None);
+        assert_eq!(out, Event::None);
         assert_eq!(a.next_thread_idx, 1);
         assert_eq!(a.next_timer_cmp, TIMER_TICK_INTERVAL);
     }
 
+    const ILLEGAL_INSTRUCTION: u64 = 2;
+    const LOAD_PAGE_FAULT: u64 = 13;
+
     #[test]
-    #[should_panic(expected = "Unhandled trap")]
-    fn unexpected_trap_panics_today() {
-        // Documents current behaviour; replaced by "the thread is killed" in T1.2.
+    fn a_user_fault_kills_only_the_faulting_thread() {
+        let mut k = kernel_with(3);
+        ecall(&mut k, SYS_YIELD, 0); // run thread 1
+        let (a, ev) = k.handle_trap(ILLEGAL_INSTRUCTION, 0xdead);
+        assert_eq!(
+            ev,
+            Event::ThreadKilled {
+                tid: 1,
+                scause: ILLEGAL_INSTRUCTION,
+                sepc: 0x2000,
+                stval: 0xdead
+            }
+        );
+        assert_eq!(k.threads[1].state, ThreadState::Dead);
+        assert_eq!(k.threads[0].state, ThreadState::Runnable);
+        assert_eq!(k.threads[2].state, ThreadState::Running);
+        assert_eq!(a.next_thread_idx, 2);
+        assert_eq!(a.next_timer_cmp, 0, "the timer is left alone");
+        assert!(k.invariant_holds());
+    }
+
+    #[test]
+    fn a_killed_thread_is_never_scheduled_again() {
+        let mut k = kernel_with(3);
+        ecall(&mut k, SYS_YIELD, 0);
+        k.handle_trap(LOAD_PAGE_FAULT, 0);
+        let order: Vec<u32> = (0..6)
+            .map(|_| ecall(&mut k, SYS_YIELD, 0).0.next_thread_idx)
+            .collect();
+        assert!(order.iter().all(|&t| t != 1), "{order:?}");
+    }
+
+    #[test]
+    fn every_exception_cause_other_than_ecall_kills() {
+        for cause in [0u64, 1, 2, 3, 4, 5, 6, 7, 12, 13, 15] {
+            let mut k = kernel();
+            let (_, ev) = k.handle_trap(cause, 0);
+            assert!(matches!(ev, Event::ThreadKilled { .. }), "cause {cause}");
+            assert_eq!(k.threads[0].state, ThreadState::Dead);
+        }
+    }
+
+    #[test]
+    fn the_last_thread_dying_leaves_nothing_to_run() {
+        let mut k = kernel_with(1);
+        let (a, ev) = k.handle_trap(ILLEGAL_INSTRUCTION, 0);
+        assert!(matches!(ev, Event::ThreadKilled { tid: 0, .. }));
+        assert_eq!(a.next_thread_idx, NO_THREAD);
+        assert!(k.invariant_holds());
+    }
+
+    #[test]
+    fn an_unexpected_interrupt_is_ignored() {
         let mut k = kernel();
-        k.handle_trap(2, 0);
+        let (a, ev) = k.handle_trap(SCAUSE_INTERRUPT_BIT | 1, 0);
+        assert_eq!(ev, Event::None);
+        assert_eq!(a.next_thread_idx, 0);
+        assert_eq!(k.threads[0].state, ThreadState::Running);
     }
 
     /// Small deterministic generator so the randomized test is reproducible.
@@ -525,7 +624,7 @@ mod tests {
                 if k.threads[k.current].state != ThreadState::Running {
                     break; // everything is dead: nothing left to schedule
                 }
-                let action = match rng.next() % 5 {
+                let action = match rng.next() % 6 {
                     0 => ecall(&mut k, SYS_YIELD, 0).0,
                     1 => ecall(&mut k, SYS_PUTC, rng.next()).0,
                     2 => ecall(&mut k, rng.next() % 50, 0).0,
@@ -533,6 +632,7 @@ mod tests {
                         k.kill_current();
                         k.handle_trap(SCAUSE_SUPERVISOR_TIMER, 0).0
                     }
+                    4 => k.handle_trap(rng.next() % 16, 0).0,
                     _ => k.handle_trap(SCAUSE_SUPERVISOR_TIMER, 0).0,
                 };
                 assert!(k.invariant_holds(), "invariant broken (seed {seed})");

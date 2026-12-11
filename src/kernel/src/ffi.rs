@@ -2,7 +2,7 @@
 //! `unsafe` and global mutable state.
 
 use crate::console;
-use crate::sched::{HalAction, KernelState, TrapFrame, MAX_THREADS};
+use crate::sched::{Event, HalAction, KernelState, TrapFrame, MAX_THREADS};
 
 static mut KERNEL: KernelState = KernelState::new();
 
@@ -45,15 +45,38 @@ pub extern "C" fn rust_kernel_handle_trap(
     ktrace!("trap scause={:#x} stval={:#x}", scause, stval);
 
     // SAFETY: called only from the trap path, with supervisor interrupts off.
-    let (action, out_char) = unsafe { kernel().handle_trap(scause, stval) };
+    let (action, event) = unsafe { kernel().handle_trap(scause, stval) };
 
-    if let Some(ch) = out_char {
-        console::putc(ch);
-    }
+    report(event);
 
     ktrace!("  -> run thread {}", action.next_thread_idx);
 
     action
+}
+
+/// Turn an event from the core into console output.
+fn report(event: Event) {
+    match event {
+        Event::None => {}
+        Event::PutChar(byte) => console::putc(byte),
+        Event::ThreadExited { tid, status } => {
+            kprintln!("\n[kernel] thread {} exited with status {}", tid, status);
+        }
+        Event::ThreadKilled {
+            tid,
+            scause,
+            sepc,
+            stval,
+        } => {
+            kprintln!(
+                "\n[kernel] thread {} killed: scause={:#x} sepc={:#x} stval={:#x}",
+                tid,
+                scause,
+                sepc,
+                stval
+            );
+        }
+    }
 }
 
 /// Pointer to the saved register frame of a thread, or null for a bad index.

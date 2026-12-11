@@ -2,21 +2,25 @@
 # Boot the kernel under QEMU for a few seconds and check the serial output.
 #
 # Passes when the two demo threads have each printed their marker at least
-# MIN_COUNT times, which shows boot, traps, the timer, syscalls and context
-# switching all work. Fails (non-zero exit) on missing output, a kernel panic
-# banner, or QEMU failing to start.
+# MIN_COUNT times (boot, traps, the timer, syscalls and context switching work)
+# and the kernel reported killing the deliberately faulty third thread.
+# Fails (non-zero exit) on missing output, a kernel panic banner, or QEMU
+# failing to start.
 #
 # Environment overrides:
 #   QEMU      qemu binary         (default: qemu-system-riscv64)
 #   KERNEL    kernel ELF          (default: build/kernel.elf)
 #   TIMEOUT   seconds to run      (default: 8)
 #   MIN_COUNT markers required    (default: 2)
+#   EXPECT    extra text that must appear (default: the kernel killing the
+#             faulting demo thread, which proves a user fault is not fatal)
 set -u
 
 QEMU="${QEMU:-qemu-system-riscv64}"
 KERNEL="${KERNEL:-build/kernel.elf}"
 TIMEOUT="${TIMEOUT:-8}"
 MIN_COUNT="${MIN_COUNT:-2}"
+EXPECT="${EXPECT:-thread 2 killed: scause=0x2}"
 
 if [ ! -f "$KERNEL" ]; then
     echo "smoke: kernel image '$KERNEL' not found (run 'make' first)" >&2
@@ -50,6 +54,13 @@ ping=$(grep -ao '\[PING\]' "$out" | wc -l)
 pong=$(grep -ao '\[PONG\]' "$out" | wc -l)
 if [ "$ping" -lt "$MIN_COUNT" ] || [ "$pong" -lt "$MIN_COUNT" ]; then
     echo "smoke: expected >= $MIN_COUNT of each marker, saw PING=$ping PONG=$pong" >&2
+    echo "---- serial output ----" >&2
+    cat "$out" >&2
+    exit 1
+fi
+
+if [ -n "$EXPECT" ] && ! grep -aqF "$EXPECT" "$out"; then
+    echo "smoke: expected text not found: $EXPECT" >&2
     echo "---- serial output ----" >&2
     cat "$out" >&2
     exit 1

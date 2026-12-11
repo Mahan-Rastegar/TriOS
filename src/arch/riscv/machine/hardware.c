@@ -10,10 +10,12 @@ extern void trap_entry(void);
 extern void restore_user_context(TrapFrame *tf);
 extern void user_ping(void);
 extern void user_pong(void);
+extern void user_fault(void);
 
 static const uint64_t user_entries[] = {
     (uint64_t)user_ping,
     (uint64_t)user_pong,
+    (uint64_t)user_fault,
 };
 
 static void hal_puts(const char *s) {

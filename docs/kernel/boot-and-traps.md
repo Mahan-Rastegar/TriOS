@@ -92,7 +92,8 @@ Only the `next_thread_idx` and `next_timer_cmp` fields are used today; the other
 |---|---|---|
 | 8 | `ecall` from U-mode | advance `sepc` by 4, dispatch on `a7`: 1 = `PUTC`, 2 = `YIELD` (switch to the next thread), else `a0 = u64::MAX` |
 | `1<<63 \| 5` | supervisor timer interrupt | switch to the next thread, request the next tick |
-| anything else | unexpected | `panic!` (this is what T1.2 will replace) |
+| other interrupt (top bit set) | not enabled by the kernel | ignored |
+| any other exception | a user fault (illegal instruction, page fault, ...) | the faulting thread becomes `Dead` and the kernel reports `[kernel] thread N killed: scause=... sepc=... stval=...`; the other threads keep running |
 
 ## Exercise log (fill in)
 
