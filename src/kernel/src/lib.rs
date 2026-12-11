@@ -9,6 +9,7 @@
 pub mod console;
 #[cfg(not(test))]
 pub mod ffi;
+pub mod frames;
 pub mod sched;
 
 #[cfg(not(test))]
