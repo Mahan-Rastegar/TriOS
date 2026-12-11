@@ -24,7 +24,8 @@ hart except hart 0.
     per-hart data in the HAL and in `KernelState`; everything else is protected by the lock;
   * user mode runs in parallel on all harts; only kernel work is serialised.
 * The **single-core build stays lock-free**: the lock is a compile-time option (`SMP`) that is off by default, and is
-  introduced in Phase 9 (T9.2), after the single-core kernel is specified and proved.
+  implemented **when multicore is actually needed** (the roadmap currently places it in Phase 9, T9.2), not before.
+  Until then the kernel stays single-core and nothing in it depends on a lock.
 * Long-running kernel operations must be bounded or have explicit preemption points, because everything else waits
   while the lock is held.
 
