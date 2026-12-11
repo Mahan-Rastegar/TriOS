@@ -6,6 +6,10 @@ edition = "2021"
 [lib]
 crate-type = ["staticlib"]
 
+[features]
+# Print every trap and scheduling decision on the console (`make TRACE=1`).
+trace = []
+
 [profile.dev]
 panic = "abort"
 

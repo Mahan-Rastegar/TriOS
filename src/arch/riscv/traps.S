@@ -130,6 +130,16 @@ restore_user_context:
 
     sret
 
+# A trap taken while running kernel code (sscratch was 0). Registers hold the
+# interrupted kernel state except t0, which was swapped with sscratch above, so
+# the original t0 is now in sscratch. Reset the stack (it may be the cause), report, stop.
 _kernel_panic_hang:
-    wfi
-    j       _kernel_panic_hang
+    la      sp, _kernel_stack_top
+    csrr    a0, scause
+    csrr    a1, sepc
+    csrr    a2, stval
+    mv      a3, ra
+    csrr    a4, sscratch
+    call    hal_kernel_fault
+1:  wfi
+    j       1b

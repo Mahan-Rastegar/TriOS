@@ -22,6 +22,30 @@ static void hal_puts(const char *s) {
     }
 }
 
+static void hal_puthex(uint64_t v) {
+    hal_puts("0x");
+    for (int shift = 60; shift >= 0; shift -= 4) {
+        plat_uart_putc("0123456789abcdef"[(v >> shift) & 0xf]);
+    }
+}
+
+/*
+ * A trap happened while the kernel itself was running (see traps.S). The kernel
+ * must never trap, so this is a bug: report the registers and stop.
+ */
+void hal_kernel_fault(uint64_t scause, uint64_t sepc, uint64_t stval, uint64_t ra, uint64_t t0) {
+    hal_puts("\r\n!KERNEL PANIC! trap in kernel mode\r\n");
+    hal_puts("  scause="); hal_puthex(scause);
+    hal_puts("\r\n  sepc=");  hal_puthex(sepc);
+    hal_puts("\r\n  stval="); hal_puthex(stval);
+    hal_puts("\r\n  ra=");    hal_puthex(ra);
+    hal_puts("\r\n  t0=");    hal_puthex(t0);
+    hal_puts("\r\n");
+    for (;;) {
+        asm volatile("wfi");
+    }
+}
+
 /* Nothing left to run: say so and stop. Interrupts are off, so wfi never wakes. */
 static void hal_halt(void) {
     hal_puts("\r\n[kernel] no runnable threads, halting\r\n");

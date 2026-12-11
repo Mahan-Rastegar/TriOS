@@ -3,6 +3,12 @@ LD          = riscv64-linux-gnu-ld
 CARGO       = cargo
 QEMU        = qemu-system-riscv64
 
+# Extra cargo features for the kernel, e.g. `make TRACE=1`.
+FEATURES    =
+ifeq ($(TRACE),1)
+FEATURES   += trace
+endif
+
 RUST_TARGET = riscv64gc-unknown-none-elf
 RUST_LIB    = src/kernel/target/$(RUST_TARGET)/release/libtrios_kernel.a
 
@@ -13,10 +19,10 @@ LDSCRIPT    = src/arch/riscv/linker.lds
 PLAT        = qemu-virt
 
 CFLAGS      = -march=rv64gc -mabi=lp64d -mcmodel=medany \
-              -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -Wall -Wextra -O2 \
+              -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -Wall -Wextra -O2 -MMD -MP \
               -Iinclude/abi -Iinclude/arch/riscv -Iinclude/plat/$(PLAT)
 
-ASFLAGS     = -march=rv64gc -mabi=lp64d -mcmodel=medany -Iinclude/abi
+ASFLAGS     = -march=rv64gc -mabi=lp64d -mcmodel=medany -Iinclude/abi -MMD -MP
 
 BUILD_DIR   = build
 KERNEL_ELF  = $(BUILD_DIR)/kernel.elf
@@ -28,12 +34,15 @@ OBJS = \
 	$(BUILD_DIR)/plat_hardware.o \
 	$(BUILD_DIR)/ping_pong.o
 
-.PHONY: all rust run smoke test fmt-check clippy clean
+.PHONY: all rust run debug smoke test fmt-check clippy clean
 
 all: $(KERNEL_ELF)
 
+# Header dependencies written by -MMD, so editing a header rebuilds its users.
+-include $(OBJS:.o=.d)
+
 rust:
-	$(CARGO) build --manifest-path src/kernel/Cargo.toml --release --target $(RUST_TARGET)
+	$(CARGO) build --manifest-path src/kernel/Cargo.toml --release --target $(RUST_TARGET) $(if $(strip $(FEATURES)),--features "$(strip $(FEATURES))")
 
 $(BUILD_DIR)/head.o: src/arch/riscv/head.S
 	@mkdir -p $(BUILD_DIR)
@@ -60,6 +69,10 @@ $(KERNEL_ELF): rust $(OBJS) $(LDSCRIPT)
 
 run: $(KERNEL_ELF)
 	$(QEMU) -machine virt -nographic -kernel $(KERNEL_ELF)
+
+# Start QEMU halted, waiting for gdb on localhost:1234 (see docs/dev/debugging.md).
+debug: $(KERNEL_ELF)
+	$(QEMU) -machine virt -nographic -kernel $(KERNEL_ELF) -s -S
 
 # Boot under QEMU for a few seconds and check the PING/PONG output.
 smoke: $(KERNEL_ELF)

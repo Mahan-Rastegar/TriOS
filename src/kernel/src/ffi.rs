@@ -1,11 +1,8 @@
 //! The boundary with the C HAL: the only place in the kernel crate that uses
 //! `unsafe` and global mutable state.
 
+use crate::console;
 use crate::sched::{HalAction, KernelState, TrapFrame, MAX_THREADS};
-
-extern "C" {
-    fn plat_uart_putc(c: u8);
-}
 
 static mut KERNEL: KernelState = KernelState::new();
 
@@ -45,15 +42,16 @@ pub extern "C" fn rust_kernel_handle_trap(
     scause: u64,
     stval: u64,
 ) -> HalAction {
+    ktrace!("trap scause={:#x} stval={:#x}", scause, stval);
+
     // SAFETY: called only from the trap path, with supervisor interrupts off.
     let (action, out_char) = unsafe { kernel().handle_trap(scause, stval) };
 
     if let Some(ch) = out_char {
-        // SAFETY: plat_uart_putc is a plain polling UART write in the HAL.
-        unsafe {
-            plat_uart_putc(ch);
-        }
+        console::putc(ch);
     }
+
+    ktrace!("  -> run thread {}", action.next_thread_idx);
 
     action
 }

@@ -52,6 +52,7 @@ nav = [
     "dev/building.md",
     "dev/ci.md",
     "dev/testing.md",
+    "dev/debugging.md",
   ] },
   { "Study" = [
     "study/index.md",
