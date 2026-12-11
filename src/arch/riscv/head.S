@@ -7,6 +7,13 @@ _start:
     csrw    sie, zero
     csrw    sip, zero
 
+    # sscratch == 0 means "the kernel itself is running" (see trap_entry). Do not
+    # rely on what the firmware left there. Point stvec at trap_entry right away so
+    # that a fault in the code below is reported instead of jumping to address 0.
+    csrw    sscratch, zero
+    la      t0, trap_entry
+    csrw    stvec, t0
+
 .option push
 .option norelax
     la      gp, __global_pointer$

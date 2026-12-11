@@ -6,7 +6,6 @@ _Static_assert(sizeof(TrapFrame) == 272, "TrapFrame size mismatch with traps.S")
 _Static_assert(__builtin_offsetof(TrapFrame, sepc) == 256, "sepc offset mismatch");
 _Static_assert(__builtin_offsetof(TrapFrame, sstatus) == 264, "sstatus offset mismatch");
 
-extern void trap_entry(void);
 extern void restore_user_context(TrapFrame *tf);
 #ifdef KTEST
 extern void user_ktest_check(void);
@@ -81,8 +80,7 @@ static void hal_halt(void) {
 }
 
 void hal_main(void) {
-    uint64_t stvec_val = ((uint64_t)trap_entry) & ~0x3ULL;
-    asm volatile("csrw stvec, %0" :: "r"(stvec_val));
+    /* stvec and sscratch were already set up in head.S. */
 
     plat_plic_init();
     /* STIE (bit 5): timer, SEIE (bit 9): external interrupts. Both are only taken while in U-mode. */
