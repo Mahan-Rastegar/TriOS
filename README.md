@@ -35,7 +35,7 @@ proofs. See [ROADMAP.md](ROADMAP.md).
 ## Non-goals (for now)
 
 - Running on hardware other than RISC-V 64 / QEMU `virt`.
-- Multicore support, until the single-core kernel is specified and proved.
+- Multicore support, until the single-core kernel is specified and proved. It will then use a big kernel lock, as seL4 does.
 - Kernel-level compatibility with other operating systems. Compatibility is built outside the kernel.
 
 ## Build and run

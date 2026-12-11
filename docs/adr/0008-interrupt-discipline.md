@@ -5,7 +5,7 @@
 
 ## Context
 
-[ADR-0005](0005-single-core-sequential-kernel.md) proposes a sequential, non-reentrant kernel. Phase 1 added
+[ADR-0005](0005-single-core-sequential-kernel.md) decides on a sequential, non-reentrant kernel with a big kernel lock for multicore. Phase 1 added
 a timer interrupt, a PLIC external interrupt, and user-fault handling, so the rule now has to be stated
 precisely and checked against the code. The Rust core is modelled as a function of one trap at a time; if a
 second trap could arrive while the first is handled, that model, and the single `static mut` kernel state
@@ -42,7 +42,7 @@ The full list of places where a trap can occur, and what happens in each, is in
 * Interrupt latency is bounded by the longest kernel operation, which must therefore stay short.
 * Device interrupts that arrive during a system call are delayed until the return to user mode, which is acceptable
   for a kernel that is a handful of instructions per call.
-* Multicore, when added, needs a big kernel lock (ADR-0005) and per-hart `sscratch`.
+* Multicore, when added, uses the big kernel lock of ADR-0005, with per-hart `sscratch` and kernel stacks.
 
 ## Verification impact
 

@@ -29,7 +29,7 @@ while it is still small.
 2. The verified Rust core is safe Rust; `unsafe` is confined to the C/assembly boundary,
    which is listed explicitly in the HAL contract.
 3. No kernel heap. Kernel objects are carved out of untyped memory handed to the root task.
-4. The kernel is sequential (one entry at a time) until a multicore design is specified.
+4. The kernel is sequential (one entry at a time); the multicore configuration uses a big kernel lock, as in seL4 (ADR-0005).
 5. Every design decision gets an ADR in `docs/adr/`.
 
 ## Current status
