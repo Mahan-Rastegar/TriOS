@@ -11,15 +11,16 @@ Two GitHub Actions workflows live in `.github/workflows/`:
 
 1. **Toolchain**: installs the RISC-V cross compiler and QEMU with `apt`, and
    the pinned Rust from `rust-toolchain.toml`. Versions are printed in the log.
-2. **`make fmt-check`**: `cargo fmt --check` on the Rust core. Blocking.
-3. **`make clippy`**: Clippy on the Rust core. **Report only for now.** It
+2. **`make test`**: the host unit tests of the Rust core (see [testing](testing.md)). Blocking.
+3. **`make fmt-check`**: `cargo fmt --check` on the Rust core. Blocking.
+4. **`make clippy`**: Clippy on the Rust core. **Report only for now.** It
    currently reports four findings (a missing `Default` for `KernelState`, and
    `static_mut_refs` on the `static mut KERNEL` accesses in `ffi.rs`). These
    are removed by the kernel-state refactor in Phase 1 (T1.3 / T1.4), at which
    point the target gets `-- -D warnings` and becomes blocking.
-4. **`make`**: builds `build/kernel.elf` (assembly, C HAL, Rust static
+5. **`make`**: builds `build/kernel.elf` (assembly, C HAL, Rust static
    library, link).
-5. **`make smoke`**: runs `scripts/smoke-test.sh`, which boots the kernel in
+6. **`make smoke`**: runs `scripts/smoke-test.sh`, which boots the kernel in
    QEMU for 8 seconds and passes only if `[PING]` and `[PONG]` each appear at
    least twice and no `KERNEL PANIC` banner is printed.
 

@@ -103,3 +103,79 @@ impl KernelState {
         (action, out_char)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ENTRY0: u64 = 0x1000;
+    const ENTRY1: u64 = 0x2000;
+
+    fn kernel() -> KernelState {
+        let mut k = KernelState::new();
+        k.init(ENTRY0, ENTRY1);
+        k
+    }
+
+    /// Make the current thread execute `ecall` with the given syscall id and a0.
+    fn ecall(k: &mut KernelState, id: u64, a0: u64) -> (HalAction, Option<u8>) {
+        let cur = k.current;
+        k.threads[cur].x[17] = id;
+        k.threads[cur].x[10] = a0;
+        k.handle_trap(SCAUSE_ECALL_FROM_U, 0)
+    }
+
+    #[test]
+    fn init_sets_entry_points_and_user_mode_status() {
+        let k = kernel();
+        assert_eq!(k.current, 0);
+        assert_eq!(k.threads[0].sepc, ENTRY0);
+        assert_eq!(k.threads[1].sepc, ENTRY1);
+        assert_eq!(k.threads[0].sstatus, UMODE_INITIAL_SSTATUS);
+        assert_eq!(k.threads[1].sstatus, UMODE_INITIAL_SSTATUS);
+    }
+
+    #[test]
+    fn putc_outputs_low_byte_and_skips_the_ecall() {
+        let mut k = kernel();
+        let (action, out) = ecall(&mut k, SYS_PUTC, 0x1_41);
+        assert_eq!(out, Some(0x41));
+        assert_eq!(k.threads[0].sepc, ENTRY0 + 4);
+        assert_eq!(action.next_thread_idx, 0);
+        assert_eq!(action.next_timer_cmp, 0);
+    }
+
+    #[test]
+    fn yield_rotates_round_robin() {
+        let mut k = kernel();
+        let (a, _) = ecall(&mut k, SYS_YIELD, 0);
+        assert_eq!(a.next_thread_idx, 1);
+        let (a, _) = ecall(&mut k, SYS_YIELD, 0);
+        assert_eq!(a.next_thread_idx, 0);
+    }
+
+    #[test]
+    fn unknown_syscall_returns_all_ones_in_a0() {
+        let mut k = kernel();
+        let (_, out) = ecall(&mut k, 999, 0);
+        assert_eq!(out, None);
+        assert_eq!(k.threads[0].x[10], u64::MAX);
+    }
+
+    #[test]
+    fn timer_interrupt_rotates_and_rearms_the_timer() {
+        let mut k = kernel();
+        let (a, out) = k.handle_trap(SCAUSE_SUPERVISOR_TIMER, 0);
+        assert_eq!(out, None);
+        assert_eq!(a.next_thread_idx, 1);
+        assert_eq!(a.next_timer_cmp, TIMER_TICK_INTERVAL);
+    }
+
+    #[test]
+    #[should_panic(expected = "Unhandled trap")]
+    fn unexpected_trap_panics_today() {
+        // Documents current behaviour; replaced by "the thread is killed" in T1.2.
+        let mut k = kernel();
+        k.handle_trap(2, 0);
+    }
+}
