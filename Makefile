@@ -72,8 +72,10 @@ test:
 fmt-check:
 	$(CARGO) fmt --manifest-path src/kernel/Cargo.toml --check
 
+# Lints the library and its tests on the host. The crate has no target-specific
+# Rust code, so this is equivalent to linting for RISC-V and needs no extra target.
 clippy:
-	$(CARGO) clippy --manifest-path src/kernel/Cargo.toml --target $(RUST_TARGET)
+	$(CARGO) clippy --manifest-path src/kernel/Cargo.toml --all-targets -- -D warnings
 
 clean:
 	rm -rf $(BUILD_DIR)

@@ -40,7 +40,7 @@ jobs:
       - name: Format check
         run: make fmt-check
 
-      - name: Clippy (report only for now, see docs/dev/ci.md)
+      - name: Clippy (warnings are errors)
         run: make clippy
 
       - name: Build kernel

@@ -33,6 +33,7 @@ nav = [
   { "Kernel" = [
     "kernel/index.md",
     "kernel/boot-and-traps.md",
+    "kernel/scheduler.md",
   ] },
   { "User space" = [
     "userspace/index.md",

@@ -11,17 +11,39 @@ extern void restore_user_context(TrapFrame *tf);
 extern void user_ping(void);
 extern void user_pong(void);
 
+static const uint64_t user_entries[] = {
+    (uint64_t)user_ping,
+    (uint64_t)user_pong,
+};
+
+static void hal_puts(const char *s) {
+    while (*s) {
+        plat_uart_putc(*s++);
+    }
+}
+
+/* Nothing left to run: say so and stop. Interrupts are off, so wfi never wakes. */
+static void hal_halt(void) {
+    hal_puts("\r\n[kernel] no runnable threads, halting\r\n");
+    for (;;) {
+        asm volatile("wfi");
+    }
+}
+
 void hal_main(void) {
     uint64_t stvec_val = ((uint64_t)trap_entry) & ~0x3ULL;
     asm volatile("csrw stvec, %0" :: "r"(stvec_val));
 
     asm volatile("csrs sie, %0" :: "r"(1ULL << 5));
 
-    rust_kernel_init((uint64_t)user_ping, (uint64_t)user_pong);
+    uint32_t first = rust_kernel_init(user_entries, sizeof(user_entries) / sizeof(user_entries[0]));
+    if (first == NO_THREAD) {
+        hal_halt();
+    }
 
     sbi_set_timer(read_time() + TIMER_TICK_INTERVAL);
 
-    restore_user_context(rust_get_thread_frame(0));
+    restore_user_context(rust_get_thread_frame(first));
 }
 
 TrapFrame *hal_dispatch_trap(TrapFrame *current_frame, uint64_t scause, uint64_t stval) {
@@ -41,6 +63,10 @@ TrapFrame *hal_dispatch_trap(TrapFrame *current_frame, uint64_t scause, uint64_t
 
     if (action.ack_external_irq != 0) {
         plat_plic_complete(action.ack_external_irq);
+    }
+
+    if (action.next_thread_idx == NO_THREAD) {
+        hal_halt();
     }
 
     return rust_get_thread_frame(action.next_thread_idx);

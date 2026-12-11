@@ -17,7 +17,10 @@ typedef struct {
     uint8_t  ack_external_irq;
 } HalAction;
 
-void rust_kernel_init(uint64_t entry0, uint64_t entry1);
+/* Value of HalAction.next_thread_idx / rust_kernel_init() when no thread can run. */
+#define NO_THREAD 0xFFFFFFFFu
+
+uint32_t rust_kernel_init(const uint64_t *entries, uint32_t count);
 HalAction rust_kernel_handle_trap(TrapFrame *current_frame, uint64_t scause, uint64_t stval);
 TrapFrame *rust_get_thread_frame(uint32_t thread_idx);
 
