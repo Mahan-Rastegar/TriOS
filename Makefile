@@ -14,9 +14,9 @@ PLAT        = qemu-virt
 
 CFLAGS      = -march=rv64gc -mabi=lp64d -mcmodel=medany \
               -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -Wall -Wextra -O2 \
-              -Iinclude/arch/riscv -Iinclude/plat/$(PLAT)
+              -Iinclude/abi -Iinclude/arch/riscv -Iinclude/plat/$(PLAT)
 
-ASFLAGS     = -march=rv64gc -mabi=lp64d -mcmodel=medany
+ASFLAGS     = -march=rv64gc -mabi=lp64d -mcmodel=medany -Iinclude/abi
 
 BUILD_DIR   = build
 KERNEL_ELF  = $(BUILD_DIR)/kernel.elf

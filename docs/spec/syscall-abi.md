@@ -1,0 +1,66 @@
+# System call ABI (version 0)
+
+Normative. Shared definitions: `include/abi/trios_abi.h`. Implementation: `src/kernel/src/sched.rs`
+(`KernelState::syscall`).
+
+## Calling convention (RISC-V 64, user mode)
+
+A thread makes a system call with the `ecall` instruction.
+
+| Register | On entry | On return |
+|---|---|---|
+| `a7` | system call number | **preserved** |
+| `a0` | argument 0 | **error code** (`0` = success) |
+| `a1` | argument 1 | **result value** (`0` when `a0 != 0`) |
+| `a2`-`a5` | arguments 2-5 | preserved |
+| everything else (`x1`-`x31` not listed, `pc` aside) | | preserved |
+
+Execution resumes at the instruction after `ecall`. The kernel clobbers *only* `a0` and `a1`.
+A user program may therefore load `a7` once and issue several calls in a row.
+
+The error code is in `a0`, and the value in `a1`, so that "did it work?" is a single comparison
+against zero and the same shape serves every call (see [ADR-0007](../adr/0007-syscall-result-convention.md)).
+
+## Error codes
+
+| Code | Name | Meaning |
+|---|---|---|
+| 0 | `ERR_OK` | success |
+| 1 | `ERR_NOSYS` | no such system call |
+| 2 | `ERR_INVALID_ARG` | an argument is out of range (reserved; no call returns it yet) |
+
+New codes are appended; existing values never change.
+
+## Number ranges
+
+| Range | Use |
+|---|---|
+| `0` | always invalid: a zeroed register must never mean something |
+| `1`-`63` | native TriOS calls |
+| `64` and above | reserved for personality servers (Linux, BSD, Redox compatibility, Phase 8) |
+
+Any number that is not assigned returns `ERR_NOSYS`; the calling thread keeps running.
+
+## Calls
+
+| # | Name | Arguments | Result (`a1`) | Effect |
+|---|---|---|---|---|
+| 1 | `SYS_PUTC` | `a0` = byte (only the low 8 bits are used) | 0 | print one byte on the debug console |
+| 2 | `SYS_YIELD` | none | 0 | give up the CPU; the thread stays runnable |
+| 3 | `SYS_EXIT` | `a0` = exit status | does not return | the thread becomes `Dead`; its status is recorded |
+| 4 | `SYS_GETTID` | none | thread id | return the caller's thread index |
+
+`SYS_PUTC` is a debugging aid and will be replaced by a console server in Phase 6.
+
+## Guarantees checked by tests
+
+* Only `a0` and `a1` change across a call, and `a7` is preserved (unit test `syscalls_change_only_a0_and_a1`).
+* Unassigned numbers, including 0 and every number from 64 up, fail with `ERR_NOSYS` and do not disturb the caller.
+* The C header and the Rust constants agree (unit test `constants_match_the_shared_c_header`).
+* The same properties are checked from real user mode by the in-kernel tests (`make ktest`).
+
+## Compatibility with Linux numbering
+
+On RISC-V Linux the number is also in `a7`, the arguments are in `a0`-`a5`, and the result comes back in `a0`
+(negative errno). TriOS's native calls use a different result convention on purpose. A Linux personality
+(Phase 8) will intercept calls in the personality range and translate the results.

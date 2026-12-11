@@ -1,0 +1,25 @@
+/*
+ * TriOS system call ABI, shared by assembly, C and (through a test) Rust.
+ * Normative description: docs/spec/syscall-abi.md.
+ *
+ * Only preprocessor definitions here, so that .S files can include it.
+ */
+#ifndef TRIOS_ABI_H
+#define TRIOS_ABI_H
+
+/* System call numbers (register a7). 0 is invalid on purpose. */
+#define SYS_PUTC      1   /* a0 = byte to print                                  */
+#define SYS_YIELD     2   /* give up the CPU                                     */
+#define SYS_EXIT      3   /* a0 = exit status; does not return                   */
+#define SYS_GETTID    4   /* returns the caller's thread id in a1                */
+
+/* 1..63: native TriOS calls. 64..: reserved for personality servers. */
+#define SYS_NATIVE_MAX      63
+#define SYS_PERSONALITY_MIN 64
+
+/* Error codes returned in a0. 0 means success; anything else is a failure. */
+#define ERR_OK            0
+#define ERR_NOSYS         1   /* no such system call                             */
+#define ERR_INVALID_ARG   2   /* an argument is out of range (reserved)          */
+
+#endif

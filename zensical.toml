@@ -26,9 +26,11 @@ nav = [
     "adr/0004-riscv64-first.md",
     "adr/0005-single-core-sequential-kernel.md",
     "adr/0006-licensing.md",
+    "adr/0007-syscall-result-convention.md",
   ] },
   { "Specification" = [
     "spec/index.md",
+    "spec/syscall-abi.md",
   ] },
   { "Kernel" = [
     "kernel/index.md",

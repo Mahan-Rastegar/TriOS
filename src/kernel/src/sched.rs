@@ -54,8 +54,16 @@ const UMODE_INITIAL_SSTATUS: u64 = 1 << 5;
 
 const TIMER_TICK_INTERVAL: u64 = 1_000_000;
 
-const SYS_PUTC: u64 = 1;
-const SYS_YIELD: u64 = 2;
+// System call numbers and error codes. `include/abi/trios_abi.h` is the shared
+// definition; a unit test checks that these constants match it.
+pub const SYS_PUTC: u64 = 1;
+pub const SYS_YIELD: u64 = 2;
+pub const SYS_EXIT: u64 = 3;
+pub const SYS_GETTID: u64 = 4;
+
+pub const ERR_OK: u64 = 0;
+pub const ERR_NOSYS: u64 = 1;
+pub const ERR_INVALID_ARG: u64 = 2;
 
 /// Life cycle of a thread slot.
 ///
@@ -84,6 +92,8 @@ pub enum ThreadState {
 pub struct Thread {
     pub frame: TrapFrame,
     pub state: ThreadState,
+    /// Status given to `SYS_EXIT`; meaningful only once the thread is `Dead` by exiting.
+    pub exit_status: u64,
 }
 
 impl Thread {
@@ -91,6 +101,7 @@ impl Thread {
         Self {
             frame: TrapFrame::new(),
             state: ThreadState::Inactive,
+            exit_status: 0,
         }
     }
 }
@@ -183,35 +194,58 @@ impl KernelState {
             && (!any_runnable || running == 1)
     }
 
+    /// Execute the system call that the current thread just made.
+    ///
+    /// Returns the byte to print (if any) and whether the CPU should be given up.
+    /// ABI: number in a7, argument in a0; result `a0 = error code`, `a1 = value`.
+    /// Every other register is left untouched.
+    fn syscall(&mut self) -> (Option<u8>, bool) {
+        let tid = self.current as u64;
+        let thread = &mut self.threads[self.current];
+        // Resume after the `ecall` instruction.
+        thread.frame.sepc = thread.frame.sepc.wrapping_add(4);
+
+        let number = thread.frame.x[17];
+        let arg0 = thread.frame.x[10];
+
+        let mut out_char = None;
+        let mut yield_cpu = false;
+        let (error, value) = match number {
+            SYS_PUTC => {
+                out_char = Some((arg0 & 0xFF) as u8);
+                (ERR_OK, 0)
+            }
+            SYS_YIELD => {
+                yield_cpu = true;
+                (ERR_OK, 0)
+            }
+            SYS_EXIT => {
+                thread.exit_status = arg0;
+                thread.state = ThreadState::Dead;
+                (ERR_OK, 0)
+            }
+            SYS_GETTID => (ERR_OK, tid),
+            _ => (ERR_NOSYS, 0),
+        };
+        thread.frame.x[10] = error;
+        thread.frame.x[11] = value;
+        (out_char, yield_cpu)
+    }
+
     pub fn handle_trap(&mut self, scause: u64, _stval: u64) -> (HalAction, Option<u8>) {
         let mut out_char: Option<u8> = None;
         let mut next_timer_cmp: u64 = 0;
-        let mut switch = false;
 
-        if scause == SCAUSE_ECALL_FROM_U {
-            let frame = &mut self.threads[self.current].frame;
-            frame.sepc = frame.sepc.wrapping_add(4);
-
-            let syscall_id = frame.x[17];
-            let arg0 = frame.x[10];
-
-            match syscall_id {
-                SYS_PUTC => {
-                    out_char = Some((arg0 & 0xFF) as u8);
-                }
-                SYS_YIELD => {
-                    switch = true;
-                }
-                _ => {
-                    frame.x[10] = u64::MAX;
-                }
-            }
+        let switch = if scause == SCAUSE_ECALL_FROM_U {
+            let (out, yield_cpu) = self.syscall();
+            out_char = out;
+            yield_cpu
         } else if scause == SCAUSE_SUPERVISOR_TIMER {
-            switch = true;
             next_timer_cmp = TIMER_TICK_INTERVAL;
+            true
         } else {
             panic!("Unhandled trap");
-        }
+        };
 
         let next_thread_idx = if switch || self.threads[self.current].state != ThreadState::Running
         {
@@ -364,12 +398,94 @@ mod tests {
         assert!(k.invariant_holds());
     }
 
+    fn result(k: &KernelState, tid: usize) -> (u64, u64) {
+        (k.threads[tid].frame.x[10], k.threads[tid].frame.x[11])
+    }
+
     #[test]
-    fn unknown_syscall_returns_all_ones_in_a0() {
+    fn unknown_syscalls_fail_with_nosys_and_zero_value() {
+        for number in [0, 5, 63, 64, 65, 999, u64::MAX] {
+            let mut k = kernel();
+            let (_, out) = ecall(&mut k, number, 7);
+            assert_eq!(out, None, "syscall {number}");
+            assert_eq!(result(&k, 0), (ERR_NOSYS, 0), "syscall {number}");
+            assert_eq!(k.threads[0].state, ThreadState::Running);
+        }
+    }
+
+    #[test]
+    fn successful_calls_return_ok() {
         let mut k = kernel();
-        let (_, out) = ecall(&mut k, 999, 0);
-        assert_eq!(out, None);
-        assert_eq!(k.threads[0].frame.x[10], u64::MAX);
+        ecall(&mut k, SYS_PUTC, b'x'.into());
+        assert_eq!(result(&k, 0), (ERR_OK, 0));
+        ecall(&mut k, SYS_YIELD, 0);
+        assert_eq!(
+            result(&k, 0),
+            (ERR_OK, 0),
+            "result lands in the yielding thread"
+        );
+    }
+
+    #[test]
+    fn gettid_returns_the_caller_index() {
+        let mut k = kernel_with(3);
+        ecall(&mut k, SYS_YIELD, 0);
+        ecall(&mut k, SYS_YIELD, 0);
+        assert_eq!(k.current, 2);
+        ecall(&mut k, SYS_GETTID, 0);
+        assert_eq!(result(&k, 2), (ERR_OK, 2));
+    }
+
+    #[test]
+    fn exit_kills_the_caller_records_the_status_and_reschedules() {
+        let mut k = kernel();
+        let (a, _) = ecall(&mut k, SYS_EXIT, 42);
+        assert_eq!(k.threads[0].state, ThreadState::Dead);
+        assert_eq!(k.threads[0].exit_status, 42);
+        assert_eq!(a.next_thread_idx, 1);
+        assert!(k.invariant_holds());
+    }
+
+    #[test]
+    fn syscalls_change_only_a0_and_a1() {
+        for number in [SYS_PUTC, SYS_YIELD, SYS_GETTID, 999] {
+            let mut k = kernel();
+            for (i, r) in k.threads[0].frame.x.iter_mut().enumerate() {
+                *r = 0x1111_0000 + i as u64;
+            }
+            let before = k.threads[0].frame;
+            ecall(&mut k, number, 5);
+            let after = k.threads[0].frame;
+            for i in 0..32 {
+                if i != 10 && i != 11 && i != 17 {
+                    assert_eq!(after.x[i], before.x[i], "x{i} changed by syscall {number}");
+                }
+            }
+            assert_eq!(after.x[17], number, "a7 must be preserved");
+            assert_eq!(after.sepc, before.sepc + 4);
+        }
+    }
+
+    #[test]
+    fn constants_match_the_shared_c_header() {
+        let header = include_str!("../../../include/abi/trios_abi.h");
+        let defined = |name: &str| -> u64 {
+            header
+                .lines()
+                .find_map(|l| {
+                    let mut it = l.split_whitespace();
+                    (it.next() == Some("#define") && it.next() == Some(name))
+                        .then(|| it.next().unwrap().parse().unwrap())
+                })
+                .unwrap_or_else(|| panic!("{name} missing from trios_abi.h"))
+        };
+        assert_eq!(defined("SYS_PUTC"), SYS_PUTC);
+        assert_eq!(defined("SYS_YIELD"), SYS_YIELD);
+        assert_eq!(defined("SYS_EXIT"), SYS_EXIT);
+        assert_eq!(defined("SYS_GETTID"), SYS_GETTID);
+        assert_eq!(defined("ERR_OK"), ERR_OK);
+        assert_eq!(defined("ERR_NOSYS"), ERR_NOSYS);
+        assert_eq!(defined("ERR_INVALID_ARG"), ERR_INVALID_ARG);
     }
 
     #[test]

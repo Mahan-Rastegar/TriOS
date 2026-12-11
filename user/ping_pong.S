@@ -2,8 +2,7 @@
 .globl user_ping
 .globl user_pong
 
-.equ SYS_PUTC,  1
-.equ SYS_YIELD, 2
+#include <trios_abi.h>
 
 user_ping:
 1:

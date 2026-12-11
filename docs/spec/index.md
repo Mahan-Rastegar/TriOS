@@ -1,4 +1,11 @@
 # Specification
 
-!!! info "Stub"
-    Normative documents: syscall ABI, capabilities, IPC, boot protocol, memory model.
+Normative documents: what the kernel promises.
+
+| Document | Status |
+|---|---|
+| [System call ABI](syscall-abi.md) | version 0 (Phase 1) |
+| Capabilities | planned, Phase 4 |
+| IPC | planned, Phase 4 |
+| Boot protocol | planned, Phase 4 |
+| Memory model | planned, Phase 2 |
