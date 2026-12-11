@@ -34,4 +34,4 @@ while it is still small.
 
 ## Current status
 
-Phase 0 in progress. See `docs/` for the detailed task plan per phase.
+Phases 0 and 1 are done. Phase 2 (memory management) is next. See `docs/` for the detailed task plan per phase.

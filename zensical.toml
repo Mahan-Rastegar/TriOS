@@ -27,6 +27,7 @@ nav = [
     "adr/0005-single-core-sequential-kernel.md",
     "adr/0006-licensing.md",
     "adr/0007-syscall-result-convention.md",
+    "adr/0008-interrupt-discipline.md",
   ] },
   { "Specification" = [
     "spec/index.md",
@@ -36,6 +37,7 @@ nav = [
     "kernel/index.md",
     "kernel/boot-and-traps.md",
     "kernel/scheduler.md",
+    "kernel/interrupts.md",
   ] },
   { "User space" = [
     "userspace/index.md",
@@ -61,6 +63,7 @@ nav = [
   { "Devlog" = [
     "devlog/index.md",
     "devlog/2026-12-10-phase-0.md",
+    "devlog/2026-12-11-phase-1.md",
   ] },
   { "Research" = [
     "research/index.md",

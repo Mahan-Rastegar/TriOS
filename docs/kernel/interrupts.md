@@ -1,0 +1,50 @@
+# Interrupts and traps
+
+The rule ([ADR-0008](../adr/0008-interrupt-discipline.md)): **the kernel is never interrupted.** Supervisor
+interrupts are enabled in `sie` (timer bit 5, external bit 9), but `sstatus.SIE` is never set, so they are taken
+only while a *user* thread runs. This page lists every way a trap can happen and what the kernel does.
+
+## State that makes the rule work
+
+| Register | Value | Set by |
+|---|---|---|
+| `sstatus.SIE` | 0 while in S-mode | hardware clears it on a trap; the kernel never sets it |
+| `sstatus.SPIE` | 1 in a user thread's saved `sstatus` | `UMODE_INITIAL_SSTATUS` (`1 << 5`); `sret` copies it into `SIE` |
+| `sscratch` | 0 in the kernel, the thread's frame address in user mode | `_start`, `trap_entry`, `restore_user_context` |
+| `stvec` | address of `trap_entry` (direct mode) | `_start`, before anything else can fault |
+| `sie` | bits 5 and 9 | `hal_main` |
+
+## Every place a trap can occur
+
+| # | When | Kind | What happens |
+|---|---|---|---|
+| 1 | a user thread executes `ecall` | synchronous | `trap_entry` saves the frame, Rust runs the system call, `sepc` advances by 4 |
+| 2 | timer fires while a user thread runs | interrupt | the thread is preempted; the next runnable thread is chosen; the timer is re-armed |
+| 3 | UART byte arrives while a user thread runs | interrupt | the HAL claims it from the PLIC and reads the byte; Rust reports it; the HAL completes the interrupt; the thread continues |
+| 4 | a user thread faults (illegal instruction, page fault, misaligned access, ...) | synchronous | the thread is killed; the others continue |
+| 5 | a timer or UART interrupt becomes pending **while the kernel runs** | interrupt, *not taken* | stays pending (`SIE = 0`); taken right after `sret` into user mode |
+| 6 | the kernel faults: bad pointer, illegal instruction, misaligned access, stack problems | synchronous, in S-mode | `trap_entry` sees `sscratch == 0`, jumps to `_kernel_panic_hang`, which resets `sp`, prints `scause`, `sepc`, `stval`, `ra`, `t0` and stops (`hal_kernel_fault`) |
+| 7 | the kernel faults during early boot, before `hal_main` | synchronous | same as 6, because `stvec` and `sscratch` are set in the first instructions of `_start` |
+| 8 | the kernel calls the firmware (`sbi_set_timer`, an `ecall` from S-mode) | not a kernel trap | goes to M-mode (OpenSBI) and returns; S-mode interrupts stay masked |
+| 9 | no thread can run, the HAL halts in a `wfi` loop | none | interrupts are masked on purpose: the system is stopped |
+
+## Known windows and limits
+
+* **The swap window in `trap_entry`.** Between `csrrw t0, sscratch, t0` and `csrrw t1, sscratch, zero`, `sscratch`
+  holds the user's `t0`, not 0. A fault there would be misread as a user trap. It cannot happen as long as the
+  frame being written is valid memory; Phase 2 (paging) must keep every frame mapped in kernel space.
+* **No stack guard.** The 64 KiB kernel stack has no guard page until paging exists (Phase 2); an overflow would
+  corrupt memory silently. Kernel code uses little stack today.
+* **The first UART byte.** `plat_plic_init()` enables the UART interrupt before the first thread starts; a byte
+  typed during boot is delivered at the first return to user mode.
+* **A kernel fault is a bug by definition.** There is no recovery. The test build (`make ktest`) turns it into a failing
+  exit status.
+
+## How this is tested
+
+* Case 4 and 2: unit tests (`every_exception_cause_other_than_ecall_kills`, `timer_interrupt_rotates_...`) and
+  `make ktest` (illegal instruction thread, spinner preempted by the timer).
+* Case 3: the smoke test types two characters and expects both echoes.
+* Cases 6 and 7: checked by hand on this platform by temporarily adding a load from address 0, once in `hal_main` and once
+  right after `stvec` is set in `_start`; both produced the register report (`scause=5`) and stopped. There is no automated
+  test yet (it needs a deliberately crashing kernel flavour).

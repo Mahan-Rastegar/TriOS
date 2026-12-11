@@ -13,6 +13,7 @@ decision, write a new ADR and mark the old one *superseded*.
 | [0005](0005-single-core-sequential-kernel.md) | Single-core, sequential kernel first | proposed |
 | [0006](0006-licensing.md) | Licensing: GPLv3 kernel, licensing of libraries open | proposed |
 | [0007](0007-syscall-result-convention.md) | System call result convention: error in a0, value in a1 | accepted |
+| [0008](0008-interrupt-discipline.md) | Interrupt discipline: the kernel is never interrupted | proposed |
 
 !!! note "About the statuses"
     ADRs 0001 to 0004 record decisions already visible in the README and the code.

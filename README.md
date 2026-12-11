@@ -17,12 +17,13 @@ Inspired by:
 
 ## Status
 
-**Early research prototype (v0.1).** What works today, on RISC-V 64 under QEMU:
-boot through OpenSBI, trap handling, two syscalls (`PUTC`, `YIELD`) and
-timer-driven round-robin scheduling of two hard-coded threads.
+**Early research prototype (Phase 1 complete).** On RISC-V 64 under QEMU: boot through OpenSBI, trap handling,
+a fixed thread table with a round-robin scheduler, a defined system call ABI (`PUTC`, `YIELD`, `EXIT`, `GETTID`),
+user faults that kill only the faulting thread, timer preemption, UART receive interrupts through the PLIC, a kernel
+console with panic reports, and three levels of tests (host unit tests, a boot smoke test, in-kernel tests).
 
-Not there yet: memory management and isolation, capabilities, IPC, a loader for
-real user programs, and any formal proofs. See [ROADMAP.md](ROADMAP.md).
+Not there yet: memory management and isolation, capabilities, IPC, a loader for real user programs, and any formal
+proofs. See [ROADMAP.md](ROADMAP.md).
 
 ## Goals
 
@@ -46,7 +47,9 @@ picked up from `rust-toolchain.toml`).
 sudo apt-get install gcc-riscv64-linux-gnu binutils-riscv64-linux-gnu qemu-system-misc make
 make            # build build/kernel.elf
 make run        # boot it in QEMU (quit with Ctrl-A x)
+make test       # unit tests of the Rust core, on the host
 make smoke      # boot for a few seconds and check the output (used by CI)
+make ktest      # in-kernel tests: user-mode checks run under QEMU
 ```
 
 Details, versions, and a Docker option: [docs/dev/building.md](docs/dev/building.md).
