@@ -47,6 +47,8 @@ pub enum Event {
     None,
     /// Print this byte (`SYS_PUTC`).
     PutChar(u8),
+    /// A byte arrived on the UART.
+    UartInput(u8),
     /// A thread called `SYS_EXIT`.
     ThreadExited {
         tid: u32,
@@ -69,7 +71,12 @@ pub const NO_THREAD: u32 = u32::MAX;
 
 const SCAUSE_INTERRUPT_BIT: u64 = 1 << 63;
 const SCAUSE_SUPERVISOR_TIMER: u64 = SCAUSE_INTERRUPT_BIT | 5;
+const SCAUSE_SUPERVISOR_EXTERNAL: u64 = SCAUSE_INTERRUPT_BIT | 9;
 const SCAUSE_ECALL_FROM_U: u64 = 8;
+
+/// PLIC source number of the UART on QEMU `virt` (platform knowledge; it moves
+/// to the console driver once drivers live in user space).
+const UART_IRQ: u32 = 10;
 
 const UMODE_INITIAL_SSTATUS: u64 = 1 << 5;
 
@@ -275,13 +282,38 @@ impl KernelState {
     ///
     /// Traps taken in kernel mode never get here (see `traps.S`).
     pub fn handle_trap(&mut self, scause: u64, stval: u64) -> (HalAction, Event) {
+        self.handle_trap_with_irq(scause, stval, 0, 0)
+    }
+
+    /// Like `handle_trap`, for a trap that may be an external interrupt.
+    ///
+    /// `irq` is the interrupt number the HAL claimed from the PLIC (0 if none) and
+    /// `irq_data` the byte it read from the UART (`u64::MAX` if there was none).
+    pub fn handle_trap_with_irq(
+        &mut self,
+        scause: u64,
+        stval: u64,
+        irq: u32,
+        irq_data: u64,
+    ) -> (HalAction, Event) {
         let mut next_timer_cmp: u64 = 0;
+        let mut ack_external_irq: u8 = 0;
 
         let (event, switch) = if scause == SCAUSE_ECALL_FROM_U {
             self.syscall()
         } else if scause == SCAUSE_SUPERVISOR_TIMER {
             next_timer_cmp = TIMER_TICK_INTERVAL;
             (Event::None, true)
+        } else if scause == SCAUSE_SUPERVISOR_EXTERNAL {
+            // Complete every claimed interrupt, even unknown ones, or the PLIC
+            // would keep it pending forever. The interrupted thread keeps running.
+            ack_external_irq = u8::try_from(irq).unwrap_or(0);
+            let event = if irq == UART_IRQ && irq_data <= 0xFF {
+                Event::UartInput(irq_data as u8)
+            } else {
+                Event::None
+            };
+            (event, false)
         } else if scause & SCAUSE_INTERRUPT_BIT != 0 {
             // An interrupt we did not enable: ignore it.
             (Event::None, false)
@@ -301,7 +333,7 @@ impl KernelState {
             next_timer_cmp,
             next_thread_idx,
             flush_tlb: 0,
-            ack_external_irq: 0,
+            ack_external_irq,
         };
 
         (action, event)
@@ -593,6 +625,35 @@ mod tests {
         assert!(matches!(ev, Event::ThreadKilled { tid: 0, .. }));
         assert_eq!(a.next_thread_idx, NO_THREAD);
         assert!(k.invariant_holds());
+    }
+
+    #[test]
+    fn a_uart_interrupt_reports_the_byte_acknowledges_it_and_keeps_the_thread_running() {
+        let mut k = kernel();
+        let (a, ev) = k.handle_trap_with_irq(SCAUSE_SUPERVISOR_EXTERNAL, 0, UART_IRQ, b'H' as u64);
+        assert_eq!(ev, Event::UartInput(b'H'));
+        assert_eq!(a.ack_external_irq, UART_IRQ as u8);
+        assert_eq!(a.next_thread_idx, 0);
+        assert_eq!(k.threads[0].state, ThreadState::Running);
+        assert_eq!(
+            k.threads[0].frame.sepc, ENTRY0,
+            "the interrupted pc is untouched"
+        );
+    }
+
+    #[test]
+    fn a_uart_interrupt_without_data_or_an_unknown_source_is_acknowledged_silently() {
+        let mut k = kernel();
+        let (a, ev) = k.handle_trap_with_irq(SCAUSE_SUPERVISOR_EXTERNAL, 0, UART_IRQ, u64::MAX);
+        assert_eq!((ev, a.ack_external_irq), (Event::None, UART_IRQ as u8));
+        let (a, ev) = k.handle_trap_with_irq(SCAUSE_SUPERVISOR_EXTERNAL, 0, 33, 0);
+        assert_eq!((ev, a.ack_external_irq), (Event::None, 33));
+        let (a, ev) = k.handle_trap_with_irq(SCAUSE_SUPERVISOR_EXTERNAL, 0, 0, 0);
+        assert_eq!(
+            (ev, a.ack_external_irq),
+            (Event::None, 0),
+            "spurious: nothing to complete"
+        );
     }
 
     #[test]

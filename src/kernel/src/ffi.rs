@@ -41,11 +41,13 @@ pub extern "C" fn rust_kernel_handle_trap(
     _current_frame: *mut TrapFrame,
     scause: u64,
     stval: u64,
+    irq: u32,
+    irq_data: u64,
 ) -> HalAction {
-    ktrace!("trap scause={:#x} stval={:#x}", scause, stval);
+    ktrace!("trap scause={:#x} stval={:#x} irq={}", scause, stval, irq);
 
     // SAFETY: called only from the trap path, with supervisor interrupts off.
-    let (action, event) = unsafe { kernel().handle_trap(scause, stval) };
+    let (action, event) = unsafe { kernel().handle_trap_with_irq(scause, stval, irq, irq_data) };
 
     report(event);
 
@@ -59,6 +61,14 @@ fn report(event: Event) {
     match event {
         Event::None => {}
         Event::PutChar(byte) => console::putc(byte),
+        Event::UartInput(byte) => {
+            let shown = if (0x20..0x7f).contains(&byte) {
+                byte as char
+            } else {
+                '.'
+            };
+            kprintln!("\n[uart] rx '{}' ({:#04x})", shown, byte);
+        }
         Event::ThreadExited { tid, status } => {
             kprintln!("\n[kernel] thread {} exited with status {}", tid, status);
         }

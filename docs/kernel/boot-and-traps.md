@@ -42,7 +42,7 @@ The linker script places the image at `0x80200000`, where OpenSBI jumps for an S
 ## 2. `hal_main` (`src/arch/riscv/machine/hardware.c`)
 
 1. Writes the address of `trap_entry` to `stvec` (the low two bits select the mode; `& ~0x3` gives *direct* mode: every trap goes to one address).
-2. Sets bit 5 of `sie` (STIE): supervisor timer interrupts may fire.
+2. Initialises the PLIC (UART priority, enable and threshold for hart 0's S-mode context) and sets bits 5 (STIE) and 9 (SEIE) of `sie`: supervisor timer and external interrupts may fire.
 3. Calls `rust_kernel_init(user_ping, user_pong)`: the Rust side records the two entry points in its thread table.
 4. Asks SBI to raise a timer interrupt `TIMER_TICK_INTERVAL` ticks from now (`sbi_set_timer`).
 5. Jumps to thread 0 with `restore_user_context(rust_get_thread_frame(0))`.
@@ -92,6 +92,7 @@ Only the `next_thread_idx` and `next_timer_cmp` fields are used today; the other
 |---|---|---|
 | 8 | `ecall` from U-mode | advance `sepc` by 4, dispatch on `a7`: 1 = `PUTC`, 2 = `YIELD` (switch to the next thread), else `a0 = u64::MAX` |
 | `1<<63 \| 5` | supervisor timer interrupt | switch to the next thread, request the next tick |
+| `1<<63 \| 9` | supervisor external interrupt (the PLIC) | the HAL has already claimed the interrupt number and, for the UART (source 10), read the byte; the core reports `UartInput(byte)`, the interrupt is completed (`ack_external_irq`) and the interrupted thread keeps running |
 | other interrupt (top bit set) | not enabled by the kernel | ignored |
 | any other exception | a user fault (illegal instruction, page fault, ...) | the faulting thread becomes `Dead` and the kernel reports `[kernel] thread N killed: scause=... sepc=... stval=...`; the other threads keep running |
 

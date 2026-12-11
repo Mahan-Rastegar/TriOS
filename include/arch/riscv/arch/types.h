@@ -21,7 +21,12 @@ typedef struct {
 #define NO_THREAD 0xFFFFFFFFu
 
 uint32_t rust_kernel_init(const uint64_t *entries, uint32_t count);
-HalAction rust_kernel_handle_trap(TrapFrame *current_frame, uint64_t scause, uint64_t stval);
+/*
+ * irq and irq_data describe a claimed external interrupt (0 if none): the HAL claims
+ * the interrupt and, for the UART, reads the received byte (UINT64_MAX if none).
+ */
+HalAction rust_kernel_handle_trap(TrapFrame *current_frame, uint64_t scause, uint64_t stval,
+                                  uint32_t irq, uint64_t irq_data);
 TrapFrame *rust_get_thread_frame(uint32_t thread_idx);
 
 #endif

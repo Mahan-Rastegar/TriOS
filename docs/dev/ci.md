@@ -19,7 +19,9 @@ Two GitHub Actions workflows live in `.github/workflows/`:
 6. **`make smoke`**: runs `scripts/smoke-test.sh`, which boots the kernel in
    QEMU for 8 seconds and passes only if `[PING]` and `[PONG]` each appear at
    least twice, the kernel reports killing the deliberately faulty third demo thread
-   (`thread 2 killed: scause=0x2`), and no `KERNEL PANIC` banner is printed.
+   (`thread 2 killed: scause=0x2`), the kernel reports the two characters the script types
+   into the serial console three seconds after boot (`[uart] rx 'H'`, which exercises the PLIC and the
+   UART interrupt), and no `KERNEL PANIC` banner is printed.
 
 ## Running the same checks locally
 

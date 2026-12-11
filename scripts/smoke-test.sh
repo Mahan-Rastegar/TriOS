@@ -12,15 +12,20 @@
 #   KERNEL    kernel ELF          (default: build/kernel.elf)
 #   TIMEOUT   seconds to run      (default: 8)
 #   MIN_COUNT markers required    (default: 2)
-#   EXPECT    extra text that must appear (default: the kernel killing the
-#             faulting demo thread, which proves a user fault is not fatal)
+#   EXPECT    texts that must all appear, separated by '|' (default: the kernel
+#             killing the faulty demo thread, and the echo of typed input)
+#   INPUT     text typed into the serial console after INPUT_DELAY seconds
+#             (default: Hi; set empty to type nothing and drop the echo check)
+#   INPUT_DELAY  seconds before typing (default: 3)
 set -u
 
 QEMU="${QEMU:-qemu-system-riscv64}"
 KERNEL="${KERNEL:-build/kernel.elf}"
 TIMEOUT="${TIMEOUT:-8}"
 MIN_COUNT="${MIN_COUNT:-2}"
-EXPECT="${EXPECT:-thread 2 killed: scause=0x2}"
+EXPECT="${EXPECT:-thread 2 killed: scause=0x2|[uart] rx 'H' (0x48)}"
+INPUT="${INPUT-Hi}"
+INPUT_DELAY="${INPUT_DELAY:-3}"
 
 if [ ! -f "$KERNEL" ]; then
     echo "smoke: kernel image '$KERNEL' not found (run 'make' first)" >&2
@@ -31,8 +36,9 @@ out="$(mktemp)"
 trap 'rm -f "$out"' EXIT
 
 # QEMU never exits on its own, so `timeout` ends it; exit status 124 is expected.
-timeout "$TIMEOUT" "$QEMU" -machine virt -nographic -kernel "$KERNEL" \
-    </dev/null >"$out" 2>&1
+# The subshell types INPUT into the serial console, which exercises the UART interrupt.
+( sleep "$INPUT_DELAY"; printf '%s' "$INPUT" ) | \
+    timeout "$TIMEOUT" "$QEMU" -machine virt -nographic -kernel "$KERNEL" >"$out" 2>&1
 rc=$?
 if [ "$rc" -ne 124 ] && [ "$rc" -ne 0 ]; then
     echo "smoke: QEMU exited early with status $rc" >&2
@@ -59,11 +65,17 @@ if [ "$ping" -lt "$MIN_COUNT" ] || [ "$pong" -lt "$MIN_COUNT" ]; then
     exit 1
 fi
 
-if [ -n "$EXPECT" ] && ! grep -aqF "$EXPECT" "$out"; then
-    echo "smoke: expected text not found: $EXPECT" >&2
-    echo "---- serial output ----" >&2
-    cat "$out" >&2
-    exit 1
+if [ -z "$INPUT" ]; then
+    EXPECT="${EXPECT%%|*}"   # without input there is no echo to look for
 fi
+IFS='|' read -ra wanted <<<"$EXPECT"
+for text in "${wanted[@]}"; do
+    if ! grep -aqF -- "$text" "$out"; then
+        echo "smoke: expected text not found: $text" >&2
+        echo "---- serial output ----" >&2
+        cat "$out" >&2
+        exit 1
+    fi
+done
 
 echo "smoke: OK (PING=$ping PONG=$pong in ${TIMEOUT}s)"

@@ -5,6 +5,24 @@ void plat_uart_putc(char c) {
     *UART0_THR = (uint8_t)c;
 }
 
+int plat_uart_getc(void) {
+    if ((*UART0_LSR & UART0_LSR_RX_READY) == 0) {
+        return -1;
+    }
+    return *UART0_RBR;
+}
+
+void plat_uart_rx_irq_enable(void) {
+    *UART0_IER = UART0_IER_RX;
+}
+
+void plat_plic_init(void) {
+    *PLIC_PRIORITY(UART0_IRQ) = 1;                 /* any priority above the threshold */
+    *PLIC_S_ENABLE_HART0 = 1u << UART0_IRQ;        /* UART0 only; irq 10 < 32 */
+    *PLIC_S_THRESHOLD_HART0 = 0;                   /* deliver everything enabled */
+    plat_uart_rx_irq_enable();
+}
+
 uint32_t plat_plic_claim(void) {
     return *PLIC_S_CLAIM_COMPLETE_HART0;
 }

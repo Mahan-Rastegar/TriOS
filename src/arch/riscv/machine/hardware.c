@@ -12,6 +12,8 @@ extern void user_ping(void);
 extern void user_pong(void);
 extern void user_fault(void);
 
+#define SCAUSE_S_EXTERNAL ((1ULL << 63) | 9)
+
 static const uint64_t user_entries[] = {
     (uint64_t)user_ping,
     (uint64_t)user_pong,
@@ -60,7 +62,9 @@ void hal_main(void) {
     uint64_t stvec_val = ((uint64_t)trap_entry) & ~0x3ULL;
     asm volatile("csrw stvec, %0" :: "r"(stvec_val));
 
-    asm volatile("csrs sie, %0" :: "r"(1ULL << 5));
+    plat_plic_init();
+    /* STIE (bit 5): timer, SEIE (bit 9): external interrupts. Both are only taken while in U-mode. */
+    asm volatile("csrs sie, %0" :: "r"((1ULL << 5) | (1ULL << 9)));
 
     uint32_t first = rust_kernel_init(user_entries, sizeof(user_entries) / sizeof(user_entries[0]));
     if (first == NO_THREAD) {
@@ -73,7 +77,17 @@ void hal_main(void) {
 }
 
 TrapFrame *hal_dispatch_trap(TrapFrame *current_frame, uint64_t scause, uint64_t stval) {
-    HalAction action = rust_kernel_handle_trap(current_frame, scause, stval);
+    uint32_t irq = 0;
+    uint64_t irq_data = 0;
+    if (scause == SCAUSE_S_EXTERNAL) {
+        irq = plat_plic_claim();
+        if (irq == UART0_IRQ) {
+            int c = plat_uart_getc();
+            irq_data = (c < 0) ? UINT64_MAX : (uint64_t)c;
+        }
+    }
+
+    HalAction action = rust_kernel_handle_trap(current_frame, scause, stval, irq, irq_data);
 
     uint64_t cur_satp;
     asm volatile("csrr %0, satp" : "=r"(cur_satp));
