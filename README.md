@@ -17,12 +17,12 @@ Inspired by:
 
 ## Status
 
-**Early research prototype (Phase 1 complete).** On RISC-V 64 under QEMU: boot through OpenSBI, trap handling,
+**Early research prototype (Phase 2 complete).** On RISC-V 64 under QEMU: boot through OpenSBI, trap handling,
 a fixed thread table with a round-robin scheduler, a defined system call ABI (`PUTC`, `YIELD`, `EXIT`, `GETTID`),
-user faults that kill only the faulting thread, timer preemption, UART receive interrupts through the PLIC, a kernel
-console with panic reports, and three levels of tests (host unit tests, a boot smoke test, in-kernel tests).
+user faults that kill only the faulting thread, timer preemption, UART receive interrupts through the PLIC, physical memory management from the device tree, Sv39 paging with W^X for the kernel, a separate address space per user
+thread, a kernel console with panic reports, and three levels of tests (host unit tests, a boot smoke test, in-kernel tests).
 
-Not there yet: memory management and isolation, capabilities, IPC, a loader for real user programs, and any formal
+Not there yet: capabilities, IPC, a loader for real user programs, and any formal
 proofs. See [ROADMAP.md](ROADMAP.md).
 
 ## Goals

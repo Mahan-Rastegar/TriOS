@@ -28,6 +28,8 @@ nav = [
     "adr/0006-licensing.md",
     "adr/0007-syscall-result-convention.md",
     "adr/0008-interrupt-discipline.md",
+    "adr/0009-no-kernel-heap.md",
+    "adr/0010-kernel-address-space-layout.md",
   ] },
   { "Specification" = [
     "spec/index.md",
@@ -38,6 +40,7 @@ nav = [
     "kernel/boot-and-traps.md",
     "kernel/scheduler.md",
     "kernel/interrupts.md",
+    "kernel/memory.md",
   ] },
   { "User space" = [
     "userspace/index.md",
@@ -64,6 +67,7 @@ nav = [
     "devlog/index.md",
     "devlog/2026-12-10-phase-0.md",
     "devlog/2026-12-11-phase-1.md",
+    "devlog/2026-12-12-phase-2.md",
   ] },
   { "Research" = [
     "research/index.md",

@@ -13,7 +13,8 @@
 flowchart TD
     A[OpenSBI, M-mode] -->|jumps to 0x80200000, a0 = hart id, a1 = DTB| B[_start in head.S]
     B --> C[hal_main in hardware.c]
-    C -->|rust_kernel_init| R1[Rust: build thread table]
+    C -->|rust_mem_init, rust_paging_init, satp| M[Rust: memory map, frames, kernel page table]
+    C -->|rust_kernel_init| R1[Rust: address spaces and thread table]
     C -->|restore_user_context| U[user_ping, U-mode]
     U -->|ecall or timer interrupt| T[trap_entry in traps.S]
     T -->|hal_dispatch_trap| D[C HAL]
@@ -30,7 +31,7 @@ flowchart TD
 | 2 | `csrw sie, zero`, `csrw sip, zero` | Disable all supervisor interrupt sources and clear pending bits | Start from a known state |
 | 3 | `la gp, __global_pointer$` inside `.option norelax` | Initialise the global pointer | The linker may use `gp`-relative addressing for small data; `norelax` prevents the linker from relaxing this very instruction into a `gp`-relative one |
 | 4 | loop at label 1 | Zero `.bss` from `_bss_start` to `_bss_end`, 8 bytes at a time | C and Rust assume zero-initialised statics |
-| 5 | `la sp, _kernel_stack_top`; `call hal_main` | Use the 64 KiB kernel stack defined in the linker script and enter C | C needs a stack |
+| 5 | `la sp, _kernel_stack_top`; `mv a0, a1`; `call hal_main` | Use the 64 KiB kernel stack defined in the linker script, pass OpenSBI's device-tree pointer (`a1`) as the first argument, and enter C | C needs a stack; Phase 2 reads the memory size from the DTB |
 
 The linker script places the image at `0x80200000`, where OpenSBI jumps for an S-mode payload on QEMU `virt`.
 
@@ -41,11 +42,12 @@ The linker script places the image at `0x80200000`, where OpenSBI jumps for an S
 
 ## 2. `hal_main` (`src/arch/riscv/machine/hardware.c`)
 
-1. Writes the address of `trap_entry` to `stvec` (the low two bits select the mode; `& ~0x3` gives *direct* mode: every trap goes to one address).
+1. `stvec` was already set in `head.S` (the low two bits select the mode; `& ~0x3` gives *direct* mode: every trap goes to one address).
+1a. `rust_mem_init(dtb, ...)` reads RAM from the device tree and sets up the frame allocator; `rust_paging_init` builds the kernel page table and the HAL writes `satp` ([memory management](memory.md)).
 2. Initialises the PLIC (UART priority, enable and threshold for hart 0's S-mode context) and sets bits 5 (STIE) and 9 (SEIE) of `sie`: supervisor timer and external interrupts may fire.
-3. Calls `rust_kernel_init(user_ping, user_pong)`: the Rust side records the two entry points in its thread table.
+3. Calls `rust_kernel_init(user_entries, n)`: the Rust side builds one address space per entry point and records the threads in its table.
 4. Asks SBI to raise a timer interrupt `TIMER_TICK_INTERVAL` ticks from now (`sbi_set_timer`).
-5. Jumps to thread 0 with `restore_user_context(rust_get_thread_frame(0))`.
+5. Switches to thread 0's `satp` and jumps to it with `restore_user_context(rust_get_thread_frame(0))`.
 
 !!! question "Check yourself"
     - Interrupts are enabled in `sie` but `sstatus.SIE` is never set by the kernel. Why does the timer still fire?

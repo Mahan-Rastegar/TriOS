@@ -4,7 +4,7 @@ TriOS is tested at three levels. Each level catches a different class of bug.
 
 | Level | Command | Runs on | What it covers |
 |---|---|---|---|
-| 1. Host unit tests | `make test` | your computer | the pure Rust logic: scheduler, thread state machine, syscall results |
+| 1. Host unit tests | `make test` | your computer | the pure Rust logic: scheduler, syscall results, frame allocator, Sv39 page tables, DTB reader, kernel map and address spaces |
 | 2. Boot smoke test | `make smoke` | QEMU | the whole stack boots and the demo threads run |
 | 3. In-kernel tests | `make ktest` | QEMU | user-mode programs check the real syscall ABI, fault handling and preemption |
 
@@ -37,7 +37,7 @@ Guidelines:
 ## 2. Smoke test
 
 See [CI](ci.md). `make smoke` boots the normal kernel for a few seconds and checks the serial output
-(PING/PONG, the faulty thread being killed, and the echo of two typed characters).
+(the 128 MiB memory line, PING/PONG, the faulty thread being killed, and the echo of two typed characters). Both `make smoke` and `make ktest` first run `scripts/check-image-layout.sh`, which fails if a section of the kernel ELF lies outside the regions the kernel page table maps.
 
 ## 3. In-kernel tests (`make ktest`)
 
@@ -51,9 +51,14 @@ Unit tests cannot show that the assembly, the trap path and the Rust core work t
 | 1 | `user_ktest_fault` | executes an illegal instruction and must be killed without harming the others |
 | 2 | `user_ktest_spin` | never yields: the checker can only get the CPU back through timer preemption |
 | 3 | `user_ktest_exit` | calls `SYS_EXIT(7)` |
+| 4, 5 | `user_ktest_iso_a/b` | write different values to the *same* data and stack addresses, yield, and exit 0 only if their own value survived (99 otherwise): proves address spaces are separate |
+| 6 | `user_ktest_fault_unmapped` | loads from an unmapped user address: killed with scause 0xd |
+| 7 | `user_ktest_fault_kernel` | loads from kernel text: scause 0xd |
+| 8 | `user_ktest_fault_wtext` | stores to its own read-execute code: scause 0xf |
+| 9 | `user_ktest_fault_exec` | jumps into its non-executable data page: scause 0xc |
 
 The checker finishes with `SYS_KTEST_DONE` (number 63, present only in this flavour). The kernel then also
-verifies that exactly threads 1 and 3 are dead, prints `KTEST PASS` or `KTEST FAIL: ...`, and powers QEMU off
+verifies that exactly threads 1, 3 and 4 to 9 are dead, prints `KTEST PASS` or `KTEST FAIL: ...`, and powers QEMU off
 through QEMU's `sifive_test` finisher device, so **QEMU's exit status is the verdict**. A kernel panic, a trap in
 kernel mode or a broken scheduler invariant also end in a failing exit status, and a hang ends in the 20 s timeout.
 

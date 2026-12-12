@@ -16,7 +16,7 @@ Two GitHub Actions workflows live in `.github/workflows/`:
 4. **`make clippy`**: Clippy on the Rust core and its tests with `-D warnings`. Blocking.
 5. **`make`**: builds `build/kernel.elf` (assembly, C HAL, Rust static
    library, link).
-6. **`make smoke`**: runs `scripts/smoke-test.sh`, which boots the kernel in
+6. **`make smoke`** (after the image-layout check): runs `scripts/smoke-test.sh`, which boots the kernel in
    QEMU for 8 seconds and passes only if `[PING]` and `[PONG]` each appear at
    least twice, the kernel reports killing the deliberately faulty third demo thread
    (`thread 2 killed: scause=0x2`), the kernel reports the two characters the script types

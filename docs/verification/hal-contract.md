@@ -1,6 +1,6 @@
 # HAL contract
 
-!!! warning "Draft, Phase 1 snapshot"
+!!! warning "Draft, Phase 2 snapshot"
     The Rust core is only as trustworthy as the assumptions below, which are about the C and assembly layer
     and the hardware. They are **not proved**. Any change to `src/arch/`, `src/plat/` or `ffi.rs` must update
     this page. Phase 5 (T5.8) turns it into the final contract.
@@ -26,7 +26,10 @@
 | Place | Why | Safety argument |
 |---|---|---|
 | `ffi.rs`: `kernel()` | the one access path to the global `KernelState` | H1 |
-| `ffi.rs`: `rust_kernel_init` | builds a slice from a C pointer and length | the caller passes a valid array (`user_entries`) |
+| `ffi.rs`: `rust_kernel_init` | builds a slice from a C pointer and length; reads the user-text section of the image | the caller passes a valid array (`user_entries`); the section is inside the image, mapped R |
+| `ffi.rs`: `rust_mem_init`, `dtb_slice` | turns the firmware's pointer into a slice | H12; header is checked before the size is trusted |
+| `ffi.rs`: `rust_paging_init`, `IdentityMem` | raw reads and writes of page-table frames | frames come from the allocator, identity-mapped (H16) |
+| `ffi.rs`: `frames()` | access to the global allocator | same single-hart argument as `kernel()` |
 | `ffi.rs`: `rust_get_thread_frame` | returns a raw pointer into the static table | index is range-checked |
 | `console.rs` | calls C functions | they are plain polling register accesses |
 
@@ -34,4 +37,4 @@ The verified core (`sched.rs`) contains no `unsafe`.
 
 ## Not yet covered
 
-Memory mapping (`satp`, TLB), the capability and IPC interfaces, DMA, and multiple harts. Each adds assumptions in its own phase.
+The capability and IPC interfaces, DMA, copying data to and from user memory (`sstatus.SUM` is never set), freeing frames and page tables, and multiple harts. Each adds assumptions in its own phase.
