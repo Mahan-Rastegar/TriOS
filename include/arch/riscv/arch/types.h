@@ -24,6 +24,25 @@ typedef struct {
  * kernel_end) is the kernel image. Prints the memory map and initialises the frame
  * allocator. Must be called once, before rust_kernel_init(). */
 void rust_mem_init(uint64_t dtb, uint64_t kernel_start, uint64_t kernel_end);
+/* Section boundaries of the kernel image, from linker.lds. Same layout as ImageLayout in
+ * src/kernel/src/layout.rs. */
+typedef struct {
+    uint64_t text_start, text_end;
+    uint64_t user_text_start, user_text_end;
+    uint64_t rodata_start, rodata_end;
+    uint64_t data_start, data_end;
+    uint64_t stack_guard_start, stack_guard_end;
+    uint64_t stack_bottom, stack_top;
+    uint64_t image_end;
+} ImageLayout;
+
+/* A device register window the kernel must be able to touch (MmioRegion in layout.rs). */
+typedef struct {
+    uint64_t base, len;
+} MmioRegion;
+
+/* Build the kernel page table; returns the satp value to activate it, or 0 on failure. */
+uint64_t rust_paging_init(const ImageLayout *image, const MmioRegion *mmio, uint32_t mmio_count);
 uint32_t rust_kernel_init(const uint64_t *entries, uint32_t count);
 /*
  * irq and irq_data describe a claimed external interrupt (0 if none): the HAL claims

@@ -1,5 +1,7 @@
 CC          = riscv64-linux-gnu-gcc
 LD          = riscv64-linux-gnu-ld
+NM          = riscv64-linux-gnu-nm
+READELF     = riscv64-linux-gnu-readelf
 CARGO       = cargo
 QEMU        = qemu-system-riscv64
 
@@ -94,6 +96,7 @@ debug: $(KERNEL_ELF)
 
 # Boot under QEMU for a few seconds and check the PING/PONG output.
 smoke: $(KERNEL_ELF)
+	NM=$(NM) READELF=$(READELF) scripts/check-image-layout.sh $(KERNEL_ELF)
 	QEMU=$(QEMU) KERNEL=$(KERNEL_ELF) scripts/smoke-test.sh
 
 # In-kernel tests: user-mode programs check the ABI, fault handling and preemption on
@@ -102,6 +105,7 @@ ktest:
 	$(MAKE) KTEST=1 ktest-run
 
 ktest-run: $(KERNEL_ELF)
+	NM=$(NM) READELF=$(READELF) scripts/check-image-layout.sh $(KERNEL_ELF)
 	QEMU=$(QEMU) KERNEL=$(KERNEL_ELF) scripts/ktest.sh
 
 # Unit tests of the Rust core, run on the host (not under QEMU), with and without

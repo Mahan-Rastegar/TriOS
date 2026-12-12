@@ -5,7 +5,7 @@
  */
 #include <trios_abi.h>
 
-.section .text
+.section .user.text, "ax"
 .globl user_fault
 
 user_fault:

@@ -1,4 +1,4 @@
-.section .text
+.section .user.text, "ax"
 .globl user_ping
 .globl user_pong
 

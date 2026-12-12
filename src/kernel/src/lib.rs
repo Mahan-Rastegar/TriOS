@@ -11,9 +11,12 @@ pub mod dtb;
 #[cfg(not(test))]
 pub mod ffi;
 pub mod frames;
+pub mod layout;
 pub mod meminit;
 pub mod sched;
 pub mod sv39;
+#[cfg(test)]
+mod testutil;
 
 #[cfg(not(test))]
 use core::panic::PanicInfo;

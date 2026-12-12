@@ -289,28 +289,8 @@ pub fn translate<M: PhysMem>(mem: &M, root: u64, va: u64) -> Option<(u64, Perm)>
 mod tests {
     use super::*;
     use crate::frames::FrameAllocator;
+    use crate::testutil::SimMem;
     use std::collections::HashMap;
-
-    /// Sparse simulated physical memory.
-    #[derive(Default)]
-    struct SimMem {
-        words: HashMap<u64, u64>,
-    }
-    impl PhysMem for SimMem {
-        fn read_u64(&self, pa: u64) -> u64 {
-            assert_eq!(pa % 8, 0);
-            *self.words.get(&pa).unwrap_or(&0)
-        }
-        fn write_u64(&mut self, pa: u64, v: u64) {
-            assert_eq!(pa % 8, 0);
-            self.words.insert(pa, v);
-        }
-        fn zero_frame(&mut self, pa: u64) {
-            for i in 0..512 {
-                self.words.remove(&(pa + i * 8));
-            }
-        }
-    }
 
     const RAM: u64 = 0x8000_0000;
 

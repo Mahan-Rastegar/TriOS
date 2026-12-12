@@ -80,11 +80,29 @@ static void hal_halt(void) {
 }
 
 extern char _kernel_start[], _kernel_end[];
+extern char _text_start[], _text_end[], _user_text_start[], _user_text_end[];
+extern char _rodata_start[], _rodata_end[], _data_start[], _data_end[];
+extern char _stack_guard_start[], _stack_guard_end[], _kernel_stack_bottom[], _kernel_stack_top[];
 
 void hal_main(uint64_t dtb) {
     /* stvec and sscratch were already set up in head.S. */
 
     rust_mem_init(dtb, (uint64_t)_kernel_start, (uint64_t)_kernel_end);
+
+    const ImageLayout image = {
+        (uint64_t)_text_start,        (uint64_t)_text_end,
+        (uint64_t)_user_text_start,   (uint64_t)_user_text_end,
+        (uint64_t)_rodata_start,      (uint64_t)_rodata_end,
+        (uint64_t)_data_start,        (uint64_t)_data_end,
+        (uint64_t)_stack_guard_start, (uint64_t)_stack_guard_end,
+        (uint64_t)_kernel_stack_bottom, (uint64_t)_kernel_stack_top,
+        (uint64_t)_kernel_end,
+    };
+    uint64_t satp = rust_paging_init(&image, plat_mmio_regions, plat_mmio_region_count);
+    if (satp == 0) {
+        hal_halt();
+    }
+    setVSpaceRoot(satp);
 
     plat_plic_init();
     /* STIE (bit 5): timer, SEIE (bit 9): external interrupts. Both are only taken while in U-mode. */

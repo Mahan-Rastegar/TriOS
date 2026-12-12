@@ -13,7 +13,7 @@
  */
 #include <trios_abi.h>
 
-.section .text
+.section .user.text, "ax"
 .globl user_ktest_check
 .globl user_ktest_fault
 .globl user_ktest_spin

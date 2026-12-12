@@ -2,12 +2,40 @@
 //! `unsafe` and global mutable state.
 
 use crate::console;
+use crate::dtb::MemRegion;
 use crate::frames::FrameAllocator;
+use crate::layout::{self, ImageLayout, MmioRegion};
 use crate::meminit::{self, FallbackReason, Source};
 use crate::sched::{Event, HalAction, KernelState, TrapFrame, MAX_THREADS};
+use crate::sv39::{self, PhysMem};
 
 static mut KERNEL: KernelState = KernelState::new();
 static mut FRAMES: FrameAllocator = FrameAllocator::new();
+/// RAM as found by `rust_mem_init`.
+static mut RAM: MemRegion = MemRegion { base: 0, size: 0 };
+/// Root page table of the kernel's own address space (0 until `rust_paging_init`).
+static mut KERNEL_ROOT: u64 = 0;
+
+/// Physical memory seen through the identity mapping (or with the MMU off).
+struct IdentityMem;
+
+impl PhysMem for IdentityMem {
+    fn read_u64(&self, pa: u64) -> u64 {
+        // SAFETY: `pa` is a page-table address that the page-table code got from the
+        // frame allocator, i.e. a frame inside RAM, which is identity-mapped (or the MMU
+        // is still off while the first table is built).
+        unsafe { core::ptr::read_volatile(pa as *const u64) }
+    }
+    fn write_u64(&mut self, pa: u64, value: u64) {
+        // SAFETY: as in `read_u64`.
+        unsafe { core::ptr::write_volatile(pa as *mut u64, value) }
+    }
+    fn zero_frame(&mut self, pa: u64) {
+        for i in 0..512 {
+            self.write_u64(pa + i * 8, 0);
+        }
+    }
+}
 
 /// Upper bound on the DTB size we are willing to look at.
 const MAX_DTB_SIZE: usize = 2 << 20;
@@ -64,6 +92,7 @@ pub unsafe extern "C" fn rust_mem_init(dtb: u64, kernel_start: u64, kernel_end: 
             );
         }
     }
+    RAM = region;
     let dtb_range = blob.map(|b| (dtb, dtb + b.len() as u64));
     if meminit::setup_frames(frames(), region, kernel_end, dtb_range).is_err() {
         panic!("frame allocator setup failed");
@@ -211,4 +240,43 @@ pub extern "C" fn rust_get_thread_frame(thread_idx: u32) -> *mut TrapFrame {
     // SAFETY: see `kernel()`; `idx` is in range. The frame has a fixed address
     // because the table is a static array.
     unsafe { core::ptr::addr_of_mut!(kernel().threads[idx].frame) }
+}
+
+/// Build the kernel's address space and return the `satp` value that activates it,
+/// or 0 on failure. The caller (HAL) writes `satp` and flushes the TLB.
+///
+/// # Safety
+///
+/// `image` must point to one `ImageLayout`, and `mmio` to `mmio_count` `MmioRegion`s (it
+/// may be null if the count is 0). Must be called once, after `rust_mem_init`.
+#[no_mangle]
+pub unsafe extern "C" fn rust_paging_init(
+    image: *const ImageLayout,
+    mmio: *const MmioRegion,
+    mmio_count: u32,
+) -> u64 {
+    if image.is_null() {
+        return 0;
+    }
+    let mmio: &[MmioRegion] = if mmio.is_null() || mmio_count == 0 {
+        &[]
+    } else {
+        core::slice::from_raw_parts(mmio, mmio_count as usize)
+    };
+    let ram = *core::ptr::addr_of!(RAM);
+    match layout::build_kernel_map(&mut IdentityMem, frames(), &*image, ram, mmio) {
+        Ok(root) => {
+            KERNEL_ROOT = root;
+            kprintln!(
+                "[kernel] paging: Sv39 kernel map built, root {:#x}, {} frames free",
+                root,
+                frames().free_count()
+            );
+            sv39::satp_value(root, 0)
+        }
+        Err(e) => {
+            kprintln!("[kernel] paging: cannot build kernel map: {:?}", e);
+            0
+        }
+    }
 }

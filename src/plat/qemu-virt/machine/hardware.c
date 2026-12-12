@@ -1,5 +1,13 @@
 #include <plat/machine/hardware.h>
 
+/* Must cover every register the code in this file touches, and nothing more. */
+const MmioRegion plat_mmio_regions[] = {
+    {0x100000ULL, 0x1000},          /* sifive_test finisher */
+    {PLIC_BASE, 0x202000},          /* priorities .. S-mode context 1 claim/complete */
+    {UART0_BASE, 0x1000},           /* UART0 */
+};
+const uint32_t plat_mmio_region_count = sizeof(plat_mmio_regions) / sizeof(plat_mmio_regions[0]);
+
 void plat_uart_putc(char c) {
     while ((*UART0_LSR & UART0_LSR_TX_EMPTY) == 0) {}
     *UART0_THR = (uint8_t)c;

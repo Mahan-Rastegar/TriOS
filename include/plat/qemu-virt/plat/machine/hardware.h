@@ -27,6 +27,11 @@
 #define TEST_FINISHER_PASS  0x5555u
 #define TEST_FINISHER_FAIL  0x3333u
 
+/* Device register windows the kernel maps (and nothing else outside RAM). */
+#include <arch/types.h>
+extern const MmioRegion plat_mmio_regions[];
+extern const uint32_t plat_mmio_region_count;
+
 void plat_uart_putc(char c);
 /* Power QEMU off: status 0 exits with 0, anything else exits with that status. */
 void plat_poweroff(uint32_t status) __attribute__((noreturn));
