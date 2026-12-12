@@ -12,6 +12,8 @@ extern void user_ktest_check(void);
 extern void user_ktest_fault(void);
 extern void user_ktest_spin(void);
 extern void user_ktest_exit(void);
+extern void user_ktest_iso_a(void);
+extern void user_ktest_iso_b(void);
 #else
 extern void user_ping(void);
 extern void user_pong(void);
@@ -26,6 +28,8 @@ static const uint64_t user_entries[] = {
     (uint64_t)user_ktest_fault,
     (uint64_t)user_ktest_spin,
     (uint64_t)user_ktest_exit,
+    (uint64_t)user_ktest_iso_a,
+    (uint64_t)user_ktest_iso_b,
 #else
     (uint64_t)user_ping,
     (uint64_t)user_pong,
@@ -115,6 +119,11 @@ void hal_main(uint64_t dtb) {
 
     sbi_set_timer(read_time() + TIMER_TICK_INTERVAL);
 
+    /* Enter the first thread's address space (the kernel is mapped in it too). */
+    uint64_t first_satp = rust_get_thread_satp(first);
+    if (first_satp != 0) {
+        setVSpaceRoot(first_satp);
+    }
     restore_user_context(rust_get_thread_frame(first));
 }
 

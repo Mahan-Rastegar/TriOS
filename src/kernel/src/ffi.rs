@@ -1,12 +1,13 @@
 //! The boundary with the C HAL: the only place in the kernel crate that uses
 //! `unsafe` and global mutable state.
 
+use crate::aspace::{self, USER_BASE, USER_STACK_TOP};
 use crate::console;
 use crate::dtb::MemRegion;
 use crate::frames::FrameAllocator;
 use crate::layout::{self, ImageLayout, MmioRegion};
 use crate::meminit::{self, FallbackReason, Source};
-use crate::sched::{Event, HalAction, KernelState, TrapFrame, MAX_THREADS};
+use crate::sched::{Event, HalAction, KernelState, ThreadInit, TrapFrame, MAX_THREADS, NO_THREAD};
 use crate::sv39::{self, PhysMem};
 
 static mut KERNEL: KernelState = KernelState::new();
@@ -15,6 +16,22 @@ static mut FRAMES: FrameAllocator = FrameAllocator::new();
 static mut RAM: MemRegion = MemRegion { base: 0, size: 0 };
 /// Root page table of the kernel's own address space (0 until `rust_paging_init`).
 static mut KERNEL_ROOT: u64 = 0;
+/// Kernel image section boundaries, saved by `rust_paging_init`.
+static mut IMAGE: ImageLayout = ImageLayout {
+    text_start: 0,
+    text_end: 0,
+    user_text_start: 0,
+    user_text_end: 0,
+    rodata_start: 0,
+    rodata_end: 0,
+    data_start: 0,
+    data_end: 0,
+    stack_guard_start: 0,
+    stack_guard_end: 0,
+    stack_bottom: 0,
+    stack_top: 0,
+    image_end: 0,
+};
 
 /// Physical memory seen through the identity mapping (or with the MMU off).
 struct IdentityMem;
@@ -128,10 +145,14 @@ unsafe fn kernel() -> &'static mut KernelState {
 /// Build the thread table from `count` user entry points and return the index
 /// of the thread to start (or `NO_THREAD`).
 ///
+/// Every entry point is an address inside the kernel image's `.user.text` section. Each
+/// thread gets its own address space holding a private copy of that section at
+/// `USER_BASE`, plus a data page and a stack page (see `aspace`).
+///
 /// # Safety
 ///
 /// `entries` must point to `count` readable `u64` values (it may be null if
-/// `count` is 0). Must be called once, before the first trap.
+/// `count` is 0). Must be called once, after `rust_paging_init` and before the first trap.
 #[no_mangle]
 pub unsafe extern "C" fn rust_kernel_init(entries: *const u64, count: u32) -> u32 {
     let entries: &[u64] = if entries.is_null() || count == 0 {
@@ -139,7 +160,67 @@ pub unsafe extern "C" fn rust_kernel_init(entries: *const u64, count: u32) -> u3
     } else {
         core::slice::from_raw_parts(entries, count as usize)
     };
-    kernel().init(entries)
+    let image = *core::ptr::addr_of!(IMAGE);
+    let kernel_root = *core::ptr::addr_of!(KERNEL_ROOT);
+    if kernel_root == 0 || entries.len() > MAX_THREADS {
+        kprintln!("[kernel] cannot create threads: paging not ready or too many entries");
+        return NO_THREAD;
+    }
+    let code_len = (image.user_text_end - image.user_text_start) as usize;
+    // SAFETY: the user text section lies inside the kernel image, which is mapped
+    // read-only in the kernel's address space.
+    let code = core::slice::from_raw_parts(image.user_text_start as *const u8, code_len);
+
+    let mut specs = [ThreadInit {
+        entry: 0,
+        sp: 0,
+        satp: 0,
+    }; MAX_THREADS];
+    for (i, &entry) in entries.iter().enumerate() {
+        if entry < image.user_text_start || entry >= image.user_text_end {
+            kprintln!(
+                "[kernel] thread {} entry {:#x} is not in user text",
+                i,
+                entry
+            );
+            return NO_THREAD;
+        }
+        let space = match aspace::build_user_space(
+            &mut IdentityMem,
+            frames(),
+            kernel_root,
+            code,
+            (i + 1) as u16,
+        ) {
+            Ok(space) => space,
+            Err(e) => {
+                kprintln!("[kernel] thread {}: cannot build address space: {:?}", i, e);
+                return NO_THREAD;
+            }
+        };
+        specs[i] = ThreadInit {
+            entry: USER_BASE + (entry - image.user_text_start),
+            sp: USER_STACK_TOP,
+            satp: space.satp,
+        };
+    }
+    kprintln!(
+        "[kernel] threads: {} address spaces built, {} frames free",
+        entries.len(),
+        frames().free_count()
+    );
+    kernel().init_threads(&specs[..entries.len()])
+}
+
+/// The `satp` value of a thread's address space (0 if it has none or the index is bad).
+#[no_mangle]
+pub extern "C" fn rust_get_thread_satp(thread_idx: u32) -> u64 {
+    let idx = thread_idx as usize;
+    if idx >= MAX_THREADS {
+        return 0;
+    }
+    // SAFETY: see `kernel()`.
+    unsafe { kernel().threads[idx].satp }
 }
 
 #[no_mangle]
@@ -207,9 +288,10 @@ fn report(event: Event) {
 }
 
 /// Threads that the in-kernel test expects to be dead at the end: 1 (illegal
-/// instruction) and 3 (called `SYS_EXIT`), see `user/ktest.S`.
+/// instruction), 3 (called `SYS_EXIT`) and the isolation threads 4 and 5, see
+/// `user/ktest.S`.
 #[cfg(feature = "ktest")]
-const KTEST_EXPECTED_DEAD_MASK: u32 = 0b1010;
+const KTEST_EXPECTED_DEAD_MASK: u32 = 0b11_1010;
 
 /// The test program has finished: print the verdict and power QEMU off with it.
 #[cfg(feature = "ktest")]
@@ -267,6 +349,7 @@ pub unsafe extern "C" fn rust_paging_init(
     match layout::build_kernel_map(&mut IdentityMem, frames(), &*image, ram, mmio) {
         Ok(root) => {
             KERNEL_ROOT = root;
+            IMAGE = *image;
             kprintln!(
                 "[kernel] paging: Sv39 kernel map built, root {:#x}, {} frames free",
                 root,

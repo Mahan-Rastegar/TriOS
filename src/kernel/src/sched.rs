@@ -70,7 +70,7 @@ pub enum Event {
 }
 
 /// Size of the fixed thread table.
-pub const MAX_THREADS: usize = 8;
+pub const MAX_THREADS: usize = 16;
 
 /// Value of `HalAction::next_thread_idx` when no thread is runnable.
 pub const NO_THREAD: u32 = u32::MAX;
@@ -130,6 +130,9 @@ pub struct Thread {
     pub state: ThreadState,
     /// Status given to `SYS_EXIT`; meaningful only once the thread is `Dead` by exiting.
     pub exit_status: u64,
+    /// Value for the `satp` register while this thread runs (its address space), or 0
+    /// when the thread has none of its own and runs in whatever space is active.
+    pub satp: u64,
 }
 
 impl Thread {
@@ -138,6 +141,7 @@ impl Thread {
             frame: TrapFrame::new(),
             state: ThreadState::Inactive,
             exit_status: 0,
+            satp: 0,
         }
     }
 }
@@ -146,6 +150,16 @@ impl Default for Thread {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// How to start one thread: where it begins, its initial stack pointer and address space.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct ThreadInit {
+    pub entry: u64,
+    /// Initial `sp`; 0 for a thread that has no stack.
+    pub sp: u64,
+    /// `satp` value of the thread's address space; 0 for none.
+    pub satp: u64,
 }
 
 pub struct KernelState {
@@ -166,10 +180,26 @@ impl KernelState {
     /// and make the first one `Running`. Returns its index, or `NO_THREAD` if
     /// there are no entry points.
     pub fn init(&mut self, entries: &[u64]) -> u32 {
+        let mut specs = [ThreadInit {
+            entry: 0,
+            sp: 0,
+            satp: 0,
+        }; MAX_THREADS];
+        let n = entries.len().min(MAX_THREADS);
+        for (spec, &entry) in specs.iter_mut().zip(entries) {
+            spec.entry = entry;
+        }
+        self.init_threads(&specs[..n])
+    }
+
+    /// Like `init`, but each thread also gets a stack pointer and an address space.
+    pub fn init_threads(&mut self, specs: &[ThreadInit]) -> u32 {
         *self = Self::new();
-        for (slot, &entry) in self.threads.iter_mut().zip(entries) {
-            slot.frame.sepc = entry;
+        for (slot, spec) in self.threads.iter_mut().zip(specs) {
+            slot.frame.sepc = spec.entry;
+            slot.frame.x[2] = spec.sp;
             slot.frame.sstatus = UMODE_INITIAL_SSTATUS;
+            slot.satp = spec.satp;
             slot.state = ThreadState::Runnable;
         }
         self.current = 0;
@@ -358,8 +388,13 @@ impl KernelState {
             self.current as u32
         };
 
+        let next_satp = self
+            .threads
+            .get(next_thread_idx as usize)
+            .map_or(0, |t| t.satp);
+
         let action = HalAction {
-            next_satp: 0,
+            next_satp,
             next_timer_cmp,
             next_thread_idx,
             flush_tlb: 0,
@@ -414,6 +449,61 @@ mod tests {
         assert_eq!(k.threads[1].state, ThreadState::Runnable);
         assert_eq!(k.threads[2].state, ThreadState::Inactive);
         assert!(k.invariant_holds());
+    }
+
+    #[test]
+    fn init_threads_sets_sp_and_address_space() {
+        let mut k = KernelState::new();
+        let specs = [
+            ThreadInit {
+                entry: 0x4000_0000,
+                sp: 0x4020_0000,
+                satp: 0x8000_0000_0000_1111,
+            },
+            ThreadInit {
+                entry: 0x4000_0010,
+                sp: 0x4020_0000,
+                satp: 0x8000_0000_0000_2222,
+            },
+        ];
+        assert_eq!(k.init_threads(&specs), 0);
+        assert_eq!(k.threads[1].frame.x[2], 0x4020_0000);
+        assert_eq!(k.threads[1].frame.sepc, 0x4000_0010);
+        assert_eq!(k.threads[0].satp, 0x8000_0000_0000_1111);
+        assert_eq!(k.threads[1].satp, 0x8000_0000_0000_2222);
+    }
+
+    #[test]
+    fn switching_threads_reports_the_next_threads_address_space() {
+        let mut k = KernelState::new();
+        let specs = [
+            ThreadInit {
+                entry: 0x1000,
+                sp: 0,
+                satp: 0xaaa,
+            },
+            ThreadInit {
+                entry: 0x1000,
+                sp: 0,
+                satp: 0xbbb,
+            },
+        ];
+        k.init_threads(&specs);
+        let (a, _) = ecall(&mut k, SYS_YIELD, 0);
+        assert_eq!((a.next_thread_idx, a.next_satp), (1, 0xbbb));
+        let (a, _) = ecall(&mut k, SYS_YIELD, 0);
+        assert_eq!((a.next_thread_idx, a.next_satp), (0, 0xaaa));
+        // Exiting the last other thread leaves nothing to run: no address space either.
+        k.threads[1].state = ThreadState::Dead;
+        let (a, _) = ecall(&mut k, SYS_EXIT, 0);
+        assert_eq!((a.next_thread_idx, a.next_satp), (NO_THREAD, 0));
+    }
+
+    #[test]
+    fn threads_without_an_address_space_report_satp_zero() {
+        let mut k = kernel();
+        let (a, _) = ecall(&mut k, SYS_YIELD, 0);
+        assert_eq!(a.next_satp, 0);
     }
 
     #[test]

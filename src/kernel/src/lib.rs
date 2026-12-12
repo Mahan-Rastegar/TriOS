@@ -7,6 +7,7 @@
 #[cfg(not(test))]
 #[macro_use]
 pub mod console;
+pub mod aspace;
 pub mod dtb;
 #[cfg(not(test))]
 pub mod ffi;

@@ -5,10 +5,12 @@
  * Thread 1  user_ktest_fault   executes an illegal instruction (must be killed)
  * Thread 2  user_ktest_spin    never yields: only the timer can take the CPU from it
  * Thread 3  user_ktest_exit    calls SYS_EXIT(7)
+ * Thread 4  user_ktest_iso_a   stores 0xAAAA at the same user addresses as thread 5 ...
+ * Thread 5  user_ktest_iso_b   ... stores 0xBBBB; each yields and checks its own value is intact
  *
  * The checker reports through SYS_KTEST_DONE (a test-build-only call): code 0 means
  * every check passed, any other value is the number of the failed check. The kernel
- * then also verifies which threads ended up dead (expected: 1 and 3) before it
+ * then also verifies which threads ended up dead (expected: 1, 3, 4 and 5) before it
  * powers QEMU off with the verdict.
  */
 #include <trios_abi.h>
@@ -18,6 +20,8 @@
 .globl user_ktest_fault
 .globl user_ktest_spin
 .globl user_ktest_exit
+.globl user_ktest_iso_a
+.globl user_ktest_iso_b
 
 /* Report failure number \n and stop. */
 .macro FAIL n
@@ -120,3 +124,41 @@ user_ktest_exit:
     li      a0, 7
     ecall
     j       .
+
+/*
+ * Address-space isolation. Both threads write a different value to the SAME virtual
+ * addresses (the data page at 0x40100000 and the top of their stack), yield so the other
+ * thread runs and writes its own value, and then check that theirs is still there.
+ * Exit status 0 = isolated, 99 = a value changed under us. If both threads shared a
+ * frame, the second writer would overwrite the first one's value and the check fails.
+ */
+.macro ISO_THREAD value
+    li      s1, 0x40100000          /* USER_DATA */
+    li      s2, \value
+    addi    sp, sp, -16
+    sd      s2, 0(s1)               /* data page */
+    sd      s2, 0(sp)               /* stack page */
+    li      s3, 3
+1:  li      a7, SYS_YIELD
+    ecall
+    ld      t0, 0(s1)
+    bne     t0, s2, 2f
+    ld      t0, 0(sp)
+    bne     t0, s2, 2f
+    addi    s3, s3, -1
+    bnez    s3, 1b
+    li      a7, SYS_EXIT
+    li      a0, 0
+    ecall
+    j       .
+2:  li      a7, SYS_EXIT
+    li      a0, 99
+    ecall
+    j       .
+.endm
+
+user_ktest_iso_a:
+    ISO_THREAD 0xAAAA
+
+user_ktest_iso_b:
+    ISO_THREAD 0xBBBB

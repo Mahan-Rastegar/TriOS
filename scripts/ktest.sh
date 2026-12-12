@@ -45,5 +45,7 @@ grep -aq 'KTEST FAIL' "$out" && fail "kernel reported a failure"
 grep -aq 'KERNEL PANIC' "$out" && fail "kernel panic"
 grep -aqF 'thread 1 killed: scause=0x2' "$out" || fail "faulting thread was not reported killed"
 grep -aqF 'thread 3 exited with status 7' "$out" || fail "exiting thread was not reported"
+grep -aqF 'thread 4 exited with status 0' "$out" || fail "isolation thread 4 did not pass (status 99 = its memory was changed)"
+grep -aqF 'thread 5 exited with status 0' "$out" || fail "isolation thread 5 did not pass (status 99 = its memory was changed)"
 
 echo "ktest: OK"

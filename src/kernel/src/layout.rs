@@ -6,7 +6,7 @@
 //! |--------------------------------|--------------------------------|
 //! | firmware (RAM start..image)    | **unmapped**                   |
 //! | kernel text                    | R X (kernel only)              |
-//! | user text (temporary, T2.5)    | R X, user-accessible           |
+//! | user text (templates, see below)| R (kernel only; copied per thread) |
 //! | read-only data                 | R                              |
 //! | data + bss                     | R W                            |
 //! | stack guard page               | **unmapped**                   |
@@ -103,7 +103,6 @@ pub fn build_kernel_map<M: PhysMem, F: FrameSource>(
         return Err(MapError::BadPerm);
     }
     let root = sv39::new_root(mem, frames).ok_or(MapError::OutOfMemory)?;
-    let user_text = Perm::USER_RX;
     map_section(
         mem,
         frames,
@@ -118,7 +117,7 @@ pub fn build_kernel_map<M: PhysMem, F: FrameSource>(
         root,
         image.user_text_start,
         image.user_text_end,
-        user_text,
+        Perm::KERNEL_RO,
     )?;
     map_section(
         mem,
@@ -224,7 +223,7 @@ mod tests {
         let (mem, _fa, root) = build();
         assert_eq!(perm(&mem, root, 0x8020_0000), Some(Perm::KERNEL_RX));
         assert_eq!(perm(&mem, root, 0x8020_2fff), Some(Perm::KERNEL_RX));
-        assert_eq!(perm(&mem, root, 0x8020_3000), Some(Perm::USER_RX));
+        assert_eq!(perm(&mem, root, 0x8020_3000), Some(Perm::KERNEL_RO));
         assert_eq!(perm(&mem, root, 0x8020_4000), Some(Perm::KERNEL_RO));
         assert_eq!(perm(&mem, root, 0x8020_5000), Some(Perm::KERNEL_RW));
         assert_eq!(perm(&mem, root, 0x8020_7fff), Some(Perm::KERNEL_RW));
@@ -288,12 +287,12 @@ mod tests {
     }
 
     #[test]
-    fn user_pages_are_only_the_user_text() {
+    fn no_page_of_the_kernel_map_is_user_accessible() {
         let (mem, _fa, root) = build();
         let mut va = 0x8000_0000u64;
         while va < 0x8800_0000 {
             if let Some(p) = perm(&mem, root, va) {
-                assert_eq!(p.user, (0x8020_3000..0x8020_4000).contains(&va), "{va:#x}");
+                assert!(!p.user, "{va:#x}");
             }
             va += 0x1000;
         }

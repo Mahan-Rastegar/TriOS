@@ -43,6 +43,7 @@ typedef struct {
 
 /* Build the kernel page table; returns the satp value to activate it, or 0 on failure. */
 uint64_t rust_paging_init(const ImageLayout *image, const MmioRegion *mmio, uint32_t mmio_count);
+uint64_t rust_get_thread_satp(uint32_t thread_idx);
 uint32_t rust_kernel_init(const uint64_t *entries, uint32_t count);
 /*
  * irq and irq_data describe a claimed external interrupt (0 if none): the HAL claims
