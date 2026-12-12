@@ -7,10 +7,14 @@
  * Thread 3  user_ktest_exit    calls SYS_EXIT(7)
  * Thread 4  user_ktest_iso_a   stores 0xAAAA at the same user addresses as thread 5 ...
  * Thread 5  user_ktest_iso_b   ... stores 0xBBBB; each yields and checks its own value is intact
+ * Thread 6  ..._fault_unmapped  loads from an unmapped user address     -> load page fault
+ * Thread 7  ..._fault_kernel    loads from a kernel address (0x80200000) -> load page fault
+ * Thread 8  ..._fault_wtext     stores to its own (read-execute) code    -> store page fault
+ * Thread 9  ..._fault_exec      jumps into its (non-executable) data page -> instruction page fault
  *
  * The checker reports through SYS_KTEST_DONE (a test-build-only call): code 0 means
  * every check passed, any other value is the number of the failed check. The kernel
- * then also verifies which threads ended up dead (expected: 1, 3, 4 and 5) before it
+ * then also verifies which threads ended up dead (expected: 1, 3 and 4 to 9) before it
  * powers QEMU off with the verdict.
  */
 #include <trios_abi.h>
@@ -22,6 +26,10 @@
 .globl user_ktest_exit
 .globl user_ktest_iso_a
 .globl user_ktest_iso_b
+.globl user_ktest_fault_unmapped
+.globl user_ktest_fault_kernel
+.globl user_ktest_fault_wtext
+.globl user_ktest_fault_exec
 
 /* Report failure number \n and stop. */
 .macro FAIL n
@@ -162,3 +170,23 @@ user_ktest_iso_a:
 
 user_ktest_iso_b:
     ISO_THREAD 0xBBBB
+
+/* Memory protection: each of these must be killed by the kernel with the cause noted. */
+user_ktest_fault_unmapped:
+    li      t0, 0x40010000          /* inside the user window, but nothing is mapped */
+    ld      t1, 0(t0)
+    j       .
+
+user_ktest_fault_kernel:
+    li      t0, 0x80200000          /* kernel text: mapped, but not user-accessible */
+    ld      t1, 0(t0)
+    j       .
+
+user_ktest_fault_wtext:
+    li      t0, 0x40000000          /* USER_BASE: this thread's own code, read+execute only */
+    sd      zero, 0(t0)
+    j       .
+
+user_ktest_fault_exec:
+    li      t0, 0x40100000          /* USER_DATA: read+write, not executable */
+    jr      t0

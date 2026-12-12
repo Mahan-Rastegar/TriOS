@@ -69,6 +69,26 @@ pub enum Event {
     },
 }
 
+/// Human-readable name of a synchronous exception cause (RISC-V privileged spec, table of
+/// `scause` values). Interrupts (top bit set) and reserved codes give "unknown".
+pub fn exception_name(scause: u64) -> &'static str {
+    match scause {
+        0 => "instruction address misaligned",
+        1 => "instruction access fault",
+        2 => "illegal instruction",
+        3 => "breakpoint",
+        4 => "load address misaligned",
+        5 => "load access fault",
+        6 => "store address misaligned",
+        7 => "store access fault",
+        8 => "environment call from U-mode",
+        12 => "instruction page fault",
+        13 => "load page fault",
+        15 => "store page fault",
+        _ => "unknown",
+    }
+}
+
 /// Size of the fixed thread table.
 pub const MAX_THREADS: usize = 16;
 
@@ -449,6 +469,20 @@ mod tests {
         assert_eq!(k.threads[1].state, ThreadState::Runnable);
         assert_eq!(k.threads[2].state, ThreadState::Inactive);
         assert!(k.invariant_holds());
+    }
+
+    #[test]
+    fn exception_names_cover_the_causes_user_code_can_trigger() {
+        assert_eq!(exception_name(2), "illegal instruction");
+        assert_eq!(exception_name(12), "instruction page fault");
+        assert_eq!(exception_name(13), "load page fault");
+        assert_eq!(exception_name(15), "store page fault");
+        assert_eq!(exception_name(14), "unknown", "reserved code");
+        assert_eq!(
+            exception_name(1 << 63 | 5),
+            "unknown",
+            "interrupts are not exceptions"
+        );
     }
 
     #[test]

@@ -7,7 +7,9 @@ use crate::dtb::MemRegion;
 use crate::frames::FrameAllocator;
 use crate::layout::{self, ImageLayout, MmioRegion};
 use crate::meminit::{self, FallbackReason, Source};
-use crate::sched::{Event, HalAction, KernelState, ThreadInit, TrapFrame, MAX_THREADS, NO_THREAD};
+use crate::sched::{
+    exception_name, Event, HalAction, KernelState, ThreadInit, TrapFrame, MAX_THREADS, NO_THREAD,
+};
 use crate::sv39::{self, PhysMem};
 
 static mut KERNEL: KernelState = KernelState::new();
@@ -277,21 +279,23 @@ fn report(event: Event) {
             stval,
         } => {
             kprintln!(
-                "\n[kernel] thread {} killed: scause={:#x} sepc={:#x} stval={:#x}",
+                "\n[kernel] thread {} killed: scause={:#x} sepc={:#x} stval={:#x} ({})",
                 tid,
                 scause,
                 sepc,
-                stval
+                stval,
+                exception_name(scause)
             );
         }
     }
 }
 
 /// Threads that the in-kernel test expects to be dead at the end: 1 (illegal
-/// instruction), 3 (called `SYS_EXIT`) and the isolation threads 4 and 5, see
+/// instruction), 3 (called `SYS_EXIT`), the isolation threads 4 and 5 and the four memory
+/// fault threads 6 to 9, see
 /// `user/ktest.S`.
 #[cfg(feature = "ktest")]
-const KTEST_EXPECTED_DEAD_MASK: u32 = 0b11_1010;
+const KTEST_EXPECTED_DEAD_MASK: u32 = 0b11_1111_1010;
 
 /// The test program has finished: print the verdict and power QEMU off with it.
 #[cfg(feature = "ktest")]

@@ -48,4 +48,15 @@ grep -aqF 'thread 3 exited with status 7' "$out" || fail "exiting thread was not
 grep -aqF 'thread 4 exited with status 0' "$out" || fail "isolation thread 4 did not pass (status 99 = its memory was changed)"
 grep -aqF 'thread 5 exited with status 0' "$out" || fail "isolation thread 5 did not pass (status 99 = its memory was changed)"
 
+# Memory protection: each misbehaving thread must be killed for the right reason, at the
+# right address (see user/ktest.S).
+expect_kill() {  # thread scause stval name
+    grep -aqE "thread $1 killed: scause=$2 sepc=0x[0-9a-f]+ stval=$3 " "$out" \
+        || fail "thread $1 ($4) was not killed with scause=$2 stval=$3"
+}
+expect_kill 6 0xd 0x40010000 "load from unmapped user address"
+expect_kill 7 0xd 0x80200000 "load from kernel memory"
+expect_kill 8 0xf 0x40000000 "store to own code"
+expect_kill 9 0xc 0x40100000 "execute from data"
+
 echo "ktest: OK"

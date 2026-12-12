@@ -14,6 +14,10 @@ extern void user_ktest_spin(void);
 extern void user_ktest_exit(void);
 extern void user_ktest_iso_a(void);
 extern void user_ktest_iso_b(void);
+extern void user_ktest_fault_unmapped(void);
+extern void user_ktest_fault_kernel(void);
+extern void user_ktest_fault_wtext(void);
+extern void user_ktest_fault_exec(void);
 #else
 extern void user_ping(void);
 extern void user_pong(void);
@@ -30,6 +34,10 @@ static const uint64_t user_entries[] = {
     (uint64_t)user_ktest_exit,
     (uint64_t)user_ktest_iso_a,
     (uint64_t)user_ktest_iso_b,
+    (uint64_t)user_ktest_fault_unmapped,
+    (uint64_t)user_ktest_fault_kernel,
+    (uint64_t)user_ktest_fault_wtext,
+    (uint64_t)user_ktest_fault_exec,
 #else
     (uint64_t)user_ping,
     (uint64_t)user_pong,
