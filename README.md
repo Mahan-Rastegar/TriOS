@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # TriOS
 
 [![CI](https://github.com/Mahan-Rastegar/TriOS/actions/workflows/ci.yml/badge.svg)](https://github.com/Mahan-Rastegar/TriOS/actions/workflows/ci.yml)
@@ -78,4 +79,5 @@ See [CONTRIBUTION.md](CONTRIBUTION.md) and [SECURITY.md](SECURITY.md).
 
 ## License
 
-GNU General Public License v3.0, see [LICENSE](LICENSE).
+GNU General Public License v3.0 (SPDX `GPL-3.0-or-later`) for everything in this repository, see [LICENSE](LICENSE) and
+[ADR-0006](docs/adr/0006-licensing.md).

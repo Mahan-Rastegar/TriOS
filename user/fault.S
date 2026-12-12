@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * Demo thread that misbehaves on purpose: it prints "[BAD] " and then executes
  * an illegal instruction. The kernel must terminate this thread and nothing else

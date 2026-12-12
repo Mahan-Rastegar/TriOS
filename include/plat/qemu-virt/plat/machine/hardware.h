@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #ifndef PLAT_QEMU_VIRT_MACHINE_HARDWARE_H
 #define PLAT_QEMU_VIRT_MACHINE_HARDWARE_H
 

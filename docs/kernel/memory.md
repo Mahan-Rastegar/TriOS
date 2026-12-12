@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Memory management
 
 Phase 2 added physical memory management, kernel paging and per-thread address spaces. This page describes what

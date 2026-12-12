@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Minimal flattened-device-tree (DTB) reader: finds the first `/memory` node.
 //!
 //! Only what the kernel needs at boot. No allocation, no `unsafe`: it works on a byte

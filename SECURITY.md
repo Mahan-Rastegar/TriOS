@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Security Policy
 
 TriOS is **research software** and is not suitable for protecting real

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // `no_std` for the kernel build; under `cargo test` the host standard library is
 // available so the scheduler logic can be unit-tested on the development machine.
 #![cfg_attr(not(test), no_std)]

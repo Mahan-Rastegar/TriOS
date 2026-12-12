@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Development environment for TriOS: cross toolchain, QEMU, pinned Rust.
 #   docker build -t trios-dev .
 #   docker run --rm -it -v "$PWD":/work -w /work trios-dev make run

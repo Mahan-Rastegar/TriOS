@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-0006: Licensing: GPL
 
 - **Status:** accepted
@@ -34,9 +35,21 @@ when it is added.
   GPL-compatible. Programs built against a separately licensed libc (musl, MIT) are unaffected by this.
 * Code under GPL-3.0-or-later (such as seLe4n's) can be incorporated; MIT-style code can be incorporated; GPLv2-only
   code cannot.
-* **Open detail:** `CONTRIBUTION.md` says contributions are GPL-3.0-only, while `LICENSE` is the plain GPL-3.0 text
-  without a stated variant. Decide between "only" and "or later", then add an SPDX identifier
-  (`SPDX-License-Identifier: GPL-3.0-only` or `GPL-3.0-or-later`) to each source file and align `CONTRIBUTION.md`.
+* The "only" versus "or later" question was settled by the amendment below (GPL-3.0-or-later).
+
+## Amendment 2026-12-17: GPL version 3 or later
+
+The author decided: **GPL version 3 or (at the recipient's option) any later version, for everything in the
+repository.** It is written as the SPDX identifier `GPL-3.0-or-later`. An earlier draft of this amendment used
+`GPL-3.0-only`; the author changed it to "or later" on 2026-12-17.
+
+* Every tracked source, script, configuration and documentation file starts with
+  `SPDX-License-Identifier: GPL-3.0-or-later` (in the file's own comment syntax; after the `#!` line in scripts).
+* Exempt: the `LICENSE` text, lock and JSON files, ignore files, and the binary device-tree fixtures (they are
+  machine descriptions dumped from QEMU).
+* `scripts/check-spdx.sh` (`make license-check`, also run in CI) fails if a tracked file lacks the identifier, so new
+  files cannot slip in without it.
+* The Rust crate declares `license = "GPL-3.0-or-later"`.
 
 ## Verification impact
 

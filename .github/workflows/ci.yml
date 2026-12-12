@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 name: CI
 
 on:
@@ -39,6 +40,9 @@ jobs:
 
       - name: Format check
         run: make fmt-check
+
+      - name: Licence identifiers (GPL-3.0-or-later)
+        run: make license-check
 
       - name: Clippy (warnings are errors)
         run: make clippy

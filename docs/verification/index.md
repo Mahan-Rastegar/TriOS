@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Verification
 
 Nothing is proved yet. What the project will prove, and what it assumes, is tracked here.

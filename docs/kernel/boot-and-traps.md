@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Boot and trap path
 
 !!! warning "Draft: your job is to verify it"

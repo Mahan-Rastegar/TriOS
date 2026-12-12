@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Study plan
 
 Books: **MOS** is *Modern Operating Systems* (Tanenbaum and Bos, 4th ed.);

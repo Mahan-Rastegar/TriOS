@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Boot-time memory setup decisions, kept free of `unsafe` so they can be tested on the host.
 
 use crate::dtb::{self, MemRegion};

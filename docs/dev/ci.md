@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Continuous integration
 
 Two GitHub Actions workflows live in `.github/workflows/`:

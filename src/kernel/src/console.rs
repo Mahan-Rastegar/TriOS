@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Kernel console on the UART, for diagnostics.
 //!
 //! This is *not* part of the verified core: it formats text and talks to the

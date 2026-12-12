@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-0002: Rust core with a C/assembly hardware layer
 
 - **Status:** accepted

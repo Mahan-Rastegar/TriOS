@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * TriOS system call ABI, shared by assembly, C and (through a test) Rust.
  * Normative description: docs/spec/syscall-abi.md.

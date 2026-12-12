@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Per-thread user address spaces.
 //!
 //! Every user thread gets its own root page table. The kernel's mappings (all of them

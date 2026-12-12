@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! The boundary with the C HAL: the only place in the kernel crate that uses
 //! `unsafe` and global mutable state.
 

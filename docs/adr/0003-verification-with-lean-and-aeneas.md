@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-0003: Verification with Lean 4 and Aeneas, safe-Rust core
 
 - **Status:** accepted

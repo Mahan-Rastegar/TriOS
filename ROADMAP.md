@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Roadmap
 
 TriOS aims to be a capability-based, formally verified microkernel for RISC-V 64,

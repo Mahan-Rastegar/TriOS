@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 .section .text
 .align 4
 .globl trap_entry

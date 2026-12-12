@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Interrupts and traps
 
 The rule ([ADR-0008](../adr/0008-interrupt-discipline.md)): **the kernel is never interrupted.** Supervisor

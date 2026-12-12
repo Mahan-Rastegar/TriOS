@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <plat/machine/hardware.h>
 
 /* Must cover every register the code in this file touches, and nothing more. */

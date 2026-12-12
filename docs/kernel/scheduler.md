@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Thread table and scheduler
 
 Source: `src/kernel/src/sched.rs`.

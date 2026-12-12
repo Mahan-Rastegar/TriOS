@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-0004: RISC-V 64 first, QEMU `virt` as reference platform
 
 - **Status:** accepted

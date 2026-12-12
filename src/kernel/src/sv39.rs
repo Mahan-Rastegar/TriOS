@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Sv39 page tables.
 //!
 //! Pure logic over two small traits so it can be unit-tested on the host:

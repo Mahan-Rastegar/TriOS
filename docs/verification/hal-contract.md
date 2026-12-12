@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # HAL contract
 
 !!! warning "Draft, Phase 2 snapshot"

@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Testing
 
 TriOS is tested at three levels. Each level catches a different class of bug.

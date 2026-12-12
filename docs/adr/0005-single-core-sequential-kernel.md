@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-0005: Sequential kernel; multicore through a big kernel lock
 
 - **Status:** accepted

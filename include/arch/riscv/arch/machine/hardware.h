@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #ifndef ARCH_RISCV_MACHINE_HARDWARE_H
 #define ARCH_RISCV_MACHINE_HARDWARE_H
 

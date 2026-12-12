@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-NNNN: Title
 
 - **Status:** proposed | accepted | superseded by ADR-XXXX

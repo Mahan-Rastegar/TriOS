@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Boot the kernel under QEMU for a few seconds and check the serial output.
 #
 # Passes when the two demo threads have each printed their marker at least

@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Kernel internals
 
 Descriptive documents of what the kernel does today:

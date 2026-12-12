@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 CC          = riscv64-linux-gnu-gcc
 LD          = riscv64-linux-gnu-ld
 NM          = riscv64-linux-gnu-nm
@@ -46,7 +47,7 @@ OBJS = \
 	$(BUILD_DIR)/plat_hardware.o \
 	$(USER_OBJS)
 
-.PHONY: all rust run debug smoke ktest ktest-run test fmt-check clippy clean
+.PHONY: all rust run debug smoke ktest ktest-run test fmt-check license-check clippy clean
 
 all: $(KERNEL_ELF)
 
@@ -113,6 +114,9 @@ ktest-run: $(KERNEL_ELF)
 test:
 	$(CARGO) test --manifest-path src/kernel/Cargo.toml
 	$(CARGO) test --manifest-path src/kernel/Cargo.toml --features ktest
+
+license-check:
+	scripts/check-spdx.sh
 
 fmt-check:
 	$(CARGO) fmt --manifest-path src/kernel/Cargo.toml --check

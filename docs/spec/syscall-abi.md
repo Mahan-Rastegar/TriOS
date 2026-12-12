@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # System call ABI (version 0)
 
 Normative. Shared definitions: `include/abi/trios_abi.h`. Implementation: `src/kernel/src/sched.rs`

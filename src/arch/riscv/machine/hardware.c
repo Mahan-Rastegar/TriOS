@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <arch/types.h>
 #include <arch/machine/hardware.h>
 #include <plat/machine/hardware.h>

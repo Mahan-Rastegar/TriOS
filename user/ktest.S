@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * User programs for the in-kernel test build (`make ktest`, KTEST=1).
  *

@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-0001: Microkernel with capability-based access control
 
 - **Status:** accepted

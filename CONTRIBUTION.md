@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Contributing to TriOS
 
 TriOS is a research project with a single maintainer at the moment. Issues,
@@ -43,4 +44,4 @@ CI runs the same commands (see [docs/dev/ci.md](docs/dev/ci.md)).
 
 ## Licensing
 
-By contributing you agree that your contribution is licensed under GPL-3.0-only, like the rest of the project.
+By contributing you agree that your contribution is licensed under GPL-3.0-or-later, like the rest of the project. Every new file starts with `SPDX-License-Identifier: GPL-3.0-or-later` in its comment syntax; `make license-check` verifies it.

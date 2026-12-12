@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Architecture decision records
 
 One file per significant design decision. Copy [the template](0000-template.md),
@@ -11,7 +12,7 @@ decision, write a new ADR and mark the old one *superseded*.
 | [0003](0003-verification-with-lean-and-aeneas.md) | Verification with Lean 4 and Aeneas, safe-Rust core | accepted |
 | [0004](0004-riscv64-first.md) | RISC-V 64 first, QEMU `virt` as reference platform | accepted |
 | [0005](0005-single-core-sequential-kernel.md) | Sequential kernel; multicore through a big kernel lock | accepted |
-| [0006](0006-licensing.md) | Licensing: GPL | accepted |
+| [0006](0006-licensing.md) | Licensing: GPL-3.0 for everything | accepted |
 | [0007](0007-syscall-result-convention.md) | System call result convention: error in a0, value in a1 | accepted |
 | [0008](0008-interrupt-discipline.md) | Interrupt discipline: the kernel is never interrupted | proposed |
 | [0009](0009-no-kernel-heap.md) | No kernel heap | proposed |

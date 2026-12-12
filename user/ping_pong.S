@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 .section .user.text, "ax"
 .globl user_ping
 .globl user_pong

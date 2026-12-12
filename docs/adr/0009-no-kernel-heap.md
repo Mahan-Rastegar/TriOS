@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-0009: No kernel heap
 
 - **Status:** proposed (decide, then change this line)

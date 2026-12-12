@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! The kernel's own address space: which part of memory is mapped how.
 //!
 //! The kernel runs identity-mapped (virtual == physical). Policy:

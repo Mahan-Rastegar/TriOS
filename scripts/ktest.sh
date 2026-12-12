@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Run the in-kernel test build under QEMU and check its verdict.
 #
 # The test kernel (make KTEST=1) runs user-mode checks, prints KTEST PASS or

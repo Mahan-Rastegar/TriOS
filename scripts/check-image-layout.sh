@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Check that every allocated section of the kernel ELF lies inside one of the regions the
 # kernel page table maps (see linker.lds and docs/kernel/memory.md). A section outside them
 # (for example a stray .srodata or .sbss that the linker placed as an "orphan") would fault

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Pinned so that every machine (and CI) builds the kernel with the same compiler.
 # Bump deliberately, in its own commit, and re-run `make smoke` afterwards.
 #

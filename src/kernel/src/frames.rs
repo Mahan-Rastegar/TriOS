@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Physical frame allocator.
 //!
 //! A bitmap over 4 KiB frames with statically sized storage (no heap, see ADR-0009).

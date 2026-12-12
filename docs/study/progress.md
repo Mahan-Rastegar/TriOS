@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Study progress
 
 A row is done only when **Exercises** and **Applied in TriOS** are both filled in.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! Thread table, scheduler and trap handling: the pure, hardware-free kernel core.
 //!
 //! Everything here is a deterministic function of the kernel state and the trap

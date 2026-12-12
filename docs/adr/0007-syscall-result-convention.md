@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-0007: System call result convention: error in a0, value in a1
 
 - **Status:** accepted

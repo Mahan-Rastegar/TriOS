@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # TriOS
 
 TriOS is a research microkernel for RISC-V 64: capability-based, written around a
