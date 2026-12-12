@@ -28,6 +28,9 @@ _start:
 
 2:
     la      sp, _kernel_stack_top
+    # OpenSBI passes the device-tree pointer in a1; hal_main(dtb) takes it in a0.
+    # (a1 is untouched above: only t0/t1/gp/sp were used.)
+    mv      a0, a1
     call    hal_main
 
 3:  wfi

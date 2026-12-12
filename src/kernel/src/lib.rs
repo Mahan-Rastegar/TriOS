@@ -7,9 +7,11 @@
 #[cfg(not(test))]
 #[macro_use]
 pub mod console;
+pub mod dtb;
 #[cfg(not(test))]
 pub mod ffi;
 pub mod frames;
+pub mod meminit;
 pub mod sched;
 pub mod sv39;
 

@@ -20,6 +20,10 @@ typedef struct {
 /* Value of HalAction.next_thread_idx / rust_kernel_init() when no thread can run. */
 #define NO_THREAD 0xFFFFFFFFu
 
+/* Memory setup: dtb is the firmware's device-tree pointer (may be 0); [kernel_start,
+ * kernel_end) is the kernel image. Prints the memory map and initialises the frame
+ * allocator. Must be called once, before rust_kernel_init(). */
+void rust_mem_init(uint64_t dtb, uint64_t kernel_start, uint64_t kernel_end);
 uint32_t rust_kernel_init(const uint64_t *entries, uint32_t count);
 /*
  * irq and irq_data describe a claimed external interrupt (0 if none): the HAL claims

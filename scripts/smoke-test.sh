@@ -23,7 +23,7 @@ QEMU="${QEMU:-qemu-system-riscv64}"
 KERNEL="${KERNEL:-build/kernel.elf}"
 TIMEOUT="${TIMEOUT:-8}"
 MIN_COUNT="${MIN_COUNT:-2}"
-EXPECT="${EXPECT:-thread 2 killed: scause=0x2|[uart] rx 'H' (0x48)}"
+EXPECT="${EXPECT:-[kernel] memory: RAM 0x80000000..0x88000000 (128 MiB)|thread 2 killed: scause=0x2|[uart] rx 'H' (0x48)}"
 INPUT="${INPUT-Hi}"
 INPUT_DELAY="${INPUT_DELAY:-3}"
 

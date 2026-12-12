@@ -3,6 +3,7 @@ ENTRY(_start)
 
 SECTIONS {
     . = 0x80200000;
+    _kernel_start = .;
 
     .text : {
         *(.boot.text)
@@ -31,4 +32,7 @@ SECTIONS {
         . += 65536; /* 64 KiB S-mode kernel stack */
         _kernel_stack_top = .;
     }
+
+    . = ALIGN(4096);
+    _kernel_end = .;
 }

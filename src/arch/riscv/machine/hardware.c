@@ -79,8 +79,12 @@ static void hal_halt(void) {
     }
 }
 
-void hal_main(void) {
+extern char _kernel_start[], _kernel_end[];
+
+void hal_main(uint64_t dtb) {
     /* stvec and sscratch were already set up in head.S. */
+
+    rust_mem_init(dtb, (uint64_t)_kernel_start, (uint64_t)_kernel_end);
 
     plat_plic_init();
     /* STIE (bit 5): timer, SEIE (bit 9): external interrupts. Both are only taken while in U-mode. */

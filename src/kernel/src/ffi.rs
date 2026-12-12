@@ -2,9 +2,86 @@
 //! `unsafe` and global mutable state.
 
 use crate::console;
+use crate::frames::FrameAllocator;
+use crate::meminit::{self, FallbackReason, Source};
 use crate::sched::{Event, HalAction, KernelState, TrapFrame, MAX_THREADS};
 
 static mut KERNEL: KernelState = KernelState::new();
+static mut FRAMES: FrameAllocator = FrameAllocator::new();
+
+/// Upper bound on the DTB size we are willing to look at.
+const MAX_DTB_SIZE: usize = 2 << 20;
+
+/// Access to the physical frame allocator; same rules as [`kernel`].
+///
+/// # Safety
+///
+/// Same as `kernel()`: single hart, supervisor interrupts off, no overlapping references.
+#[allow(dead_code)]
+unsafe fn frames() -> &'static mut FrameAllocator {
+    &mut *core::ptr::addr_of_mut!(FRAMES)
+}
+
+/// Turn the firmware's DTB pointer into a byte slice, or `None` if it is null or has no
+/// valid header. The size comes from the header and is capped.
+///
+/// # Safety
+///
+/// If non-null, `dtb` must point to readable memory holding at least the 8-byte DTB header,
+/// and as many bytes as the header's `totalsize` says (capped at `MAX_DTB_SIZE`).
+unsafe fn dtb_slice(dtb: u64) -> Option<&'static [u8]> {
+    if dtb == 0 || dtb & 3 != 0 {
+        return None;
+    }
+    let head = core::slice::from_raw_parts(dtb as *const u8, 8);
+    let magic = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
+    let size = u32::from_be_bytes([head[4], head[5], head[6], head[7]]) as usize;
+    if magic != 0xd00d_feed || !(40..=MAX_DTB_SIZE).contains(&size) {
+        return None;
+    }
+    Some(core::slice::from_raw_parts(dtb as *const u8, size))
+}
+
+/// Read the memory map from the device tree, initialise the frame allocator and report.
+///
+/// # Safety
+///
+/// `dtb` is the pointer OpenSBI passed (or 0); see `dtb_slice`. Must be called once, before
+/// `rust_kernel_init`, with the real kernel image bounds from the linker script.
+#[no_mangle]
+pub unsafe extern "C" fn rust_mem_init(dtb: u64, kernel_start: u64, kernel_end: u64) {
+    let blob = dtb_slice(dtb);
+    let (region, source) = meminit::choose_region(blob);
+    match source {
+        Source::Dtb => {}
+        Source::Fallback(FallbackReason::NoDtb) => {
+            kprintln!("[kernel] warning: no device tree, assuming default RAM");
+        }
+        Source::Fallback(FallbackReason::BadDtb(e)) => {
+            kprintln!(
+                "[kernel] warning: bad device tree ({:?}), assuming default RAM",
+                e
+            );
+        }
+    }
+    let dtb_range = blob.map(|b| (dtb, dtb + b.len() as u64));
+    if meminit::setup_frames(frames(), region, kernel_end, dtb_range).is_err() {
+        panic!("frame allocator setup failed");
+    }
+    kprintln!(
+        "[kernel] memory: RAM {:#x}..{:#x} ({} MiB), kernel {:#x}..{:#x}",
+        region.base,
+        region.base + region.size,
+        region.size >> 20,
+        kernel_start,
+        kernel_end
+    );
+    kprintln!(
+        "[kernel] frames: {} free of {} (4 KiB each)",
+        frames().free_count(),
+        frames().total_frames()
+    );
+}
 
 /// The one and only access path to the kernel state.
 ///
