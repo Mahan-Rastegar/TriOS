@@ -11,6 +11,7 @@ pub mod console;
 pub mod ffi;
 pub mod frames;
 pub mod sched;
+pub mod sv39;
 
 #[cfg(not(test))]
 use core::panic::PanicInfo;
