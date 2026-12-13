@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-0008: Interrupt discipline: the kernel is never interrupted
 
-- **Status:** proposed
+- **Status:** accepted (decided by the author on 2026-12-13)
 - **Date:** 2026-12-11
 
 ## Context
