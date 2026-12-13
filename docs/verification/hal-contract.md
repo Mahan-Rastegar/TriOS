@@ -10,7 +10,7 @@
 
 | # | Assumption | Where it comes from |
 |---|---|---|
-| H1 | The core is entered only through `rust_kernel_init` (once, before any trap) and then `rust_kernel_handle_trap` (once per user trap). It is never entered re-entrantly or concurrently. | [ADR-0008](../adr/0008-interrupt-discipline.md): `SIE = 0` in S-mode, one hart |
+| H1 | The core is entered only through `rust_mem_init`, `rust_paging_init` and `rust_kernel_init` (each once, in that order, before any trap) and then `rust_kernel_handle_trap` (once per user trap). The accessors `rust_get_thread_frame` and `rust_get_thread_satp` run only between those calls, never inside one. It is never entered re-entrantly or concurrently. | [ADR-0008](../adr/0008-interrupt-discipline.md): `SIE = 0` in S-mode, one hart |
 | H2 | When `rust_kernel_handle_trap` runs, the register state of the thread that trapped has already been saved in `threads[current].frame`, with exactly the layout of `TrapFrame` (checked by `_Static_assert` in C; `#[repr(C)]` in Rust). | `trap_entry`, `hal_dispatch_trap` |
 | H3 | `sepc` in the saved frame is the address of the trapping instruction. The core adds 4 itself for `ecall`. | RISC-V privileged spec |
 | H4 | `scause` and `stval` are the values the hardware wrote for this trap. | hardware |

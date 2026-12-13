@@ -24,10 +24,12 @@ behind it, would be unsound.
 3. **`stvec` points to `trap_entry` from the first instruction of `_start`**, so no fault, even in early boot, can
    jump to an unrelated address.
 4. **Long operations need preemption points, not interrupts.** Every kernel operation must be bounded. Today they all are
-   (at most one scan of the 8-entry thread table). Later operations that are not (revoking a capability tree, for
+   (at most one scan of the fixed-size thread table). Later operations that are not (revoking a capability tree, for
    instance) will be split with explicit preemption points.
-5. The only way to reach the Rust core is `rust_kernel_handle_trap`, called once per user trap from
-   `hal_dispatch_trap`. That is what justifies the single accessor `kernel()` in `ffi.rs`.
+5. After boot, the only way to reach the Rust core is `rust_kernel_handle_trap`, called once per user trap from
+   `hal_dispatch_trap`. The boot-time entry points (`rust_mem_init`, `rust_paging_init`, `rust_kernel_init`) each
+   run once, before any user code, and the accessors `rust_get_thread_frame` and `rust_get_thread_satp` run only
+   between those calls, never inside one. That is what justifies the single accessor `kernel()` in `ffi.rs`.
 
 The full list of places where a trap can occur, and what happens in each, is in
 [Interrupts and traps](../kernel/interrupts.md).

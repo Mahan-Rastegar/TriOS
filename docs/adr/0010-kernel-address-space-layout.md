@@ -44,3 +44,6 @@ live, whether a trap switches page tables, and what protections the kernel gives
   user memory through user virtual addresses, so `sstatus.SUM` stays 0).
 * A kernel bug can still corrupt user memory. Isolation of the kernel *from itself* is not provided.
 * Layout constants (`USER_BASE`, `USER_DATA`, `USER_STACK_TOP`) are provisional until the ELF loader exists.
+* **Known limit.** The user window starts at `0x4000_0000`, so a program linked at `0x10000`, the default for non-PIE
+  statically linked riscv64 Linux executables, cannot be loaded unchanged; TriOS programs are linked into the window.
+  Lifting the limit means the higher-half kernel listed under the alternatives, as a new ADR that supersedes this one.
