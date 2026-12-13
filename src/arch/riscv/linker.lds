@@ -12,6 +12,11 @@ ENTRY(_start)
  *   _data_start.._data_end              .data and .bss         R W
  *   _stack_guard_start.._stack_guard_end  never mapped: a stack overflow faults here
  *   _kernel_stack_bottom.._kernel_stack_top  64 KiB kernel stack  R W
+ *
+ * The Makefile links with --gc-sections, so input sections that nothing refers to are dropped.
+ * KEEP marks the two that are used without being referred to by name: the boot code (the
+ * entry point must stay first) and the user programs (they are copied wholesale into every
+ * thread's address space, so the whole output section has to stay as written).
  */
 SECTIONS {
     . = 0x80200000;
@@ -19,7 +24,7 @@ SECTIONS {
 
     .text : {
         _text_start = .;
-        *(.boot.text)
+        KEEP(*(.boot.text))
         *(.text .text.*)
         . = ALIGN(4096);
         _text_end = .;
@@ -27,7 +32,7 @@ SECTIONS {
 
     .user.text : ALIGN(4096) {
         _user_text_start = .;
-        *(.user.text)
+        KEEP(*(.user.text))
         . = ALIGN(4096);
         _user_text_end = .;
     }

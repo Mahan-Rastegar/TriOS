@@ -3,6 +3,7 @@ CC          = riscv64-linux-gnu-gcc
 LD          = riscv64-linux-gnu-ld
 NM          = riscv64-linux-gnu-nm
 READELF     = riscv64-linux-gnu-readelf
+OBJDUMP     = riscv64-linux-gnu-objdump
 CARGO       = cargo
 QEMU        = qemu-system-riscv64
 
@@ -85,8 +86,11 @@ $(BUILD_DIR)/fault.o: user/fault.S
 	@mkdir -p $(BUILD_DIR)
 	$(CC) $(ASFLAGS) -c $< -o $@
 
+# --gc-sections drops every input section nothing refers to. Without it the Rust compiler's
+# math library (about 5,000 floating-point instructions, none of them ever called) stays in
+# the image; scripts/check-image-code.sh checks that none are left.
 $(KERNEL_ELF): rust $(OBJS) $(LDSCRIPT)
-	$(LD) -T $(LDSCRIPT) $(OBJS) $(RUST_LIB) -o $@
+	$(LD) --gc-sections -T $(LDSCRIPT) $(OBJS) $(RUST_LIB) -o $@
 
 run: $(KERNEL_ELF)
 	$(QEMU) -machine virt -nographic -kernel $(KERNEL_ELF)
@@ -98,6 +102,7 @@ debug: $(KERNEL_ELF)
 # Boot under QEMU for a few seconds and check the PING/PONG output.
 smoke: $(KERNEL_ELF)
 	NM=$(NM) READELF=$(READELF) scripts/check-image-layout.sh $(KERNEL_ELF)
+	OBJDUMP=$(OBJDUMP) scripts/check-image-code.sh $(KERNEL_ELF)
 	QEMU=$(QEMU) KERNEL=$(KERNEL_ELF) scripts/smoke-test.sh
 
 # In-kernel tests: user-mode programs check the ABI, fault handling and preemption on
@@ -107,6 +112,7 @@ ktest:
 
 ktest-run: $(KERNEL_ELF)
 	NM=$(NM) READELF=$(READELF) scripts/check-image-layout.sh $(KERNEL_ELF)
+	OBJDUMP=$(OBJDUMP) scripts/check-image-code.sh $(KERNEL_ELF)
 	QEMU=$(QEMU) KERNEL=$(KERNEL_ELF) scripts/ktest.sh
 
 # Unit tests of the Rust core, run on the host (not under QEMU), with and without

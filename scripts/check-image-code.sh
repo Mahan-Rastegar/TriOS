@@ -1,0 +1,37 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Check properties of the code in the linked kernel ELF that no source-level test can see.
+#
+# 1. No floating-point instruction. The kernel never saves or restores floating-point
+#    registers and keeps sstatus.FS off, so a floating-point instruction either traps (in
+#    the kernel) or would leak state between threads (in user code). The compiler targets
+#    (`riscv64gc`, `-march=rv64gc`) allow such instructions, and a link that keeps unused
+#    sections drags hundreds of them in from the compiler's math routines, so this is
+#    checked on the final image and not on the sources.
+#
+# usage: scripts/check-image-code.sh [kernel.elf]
+set -eu
+ELF="${1:-build/kernel.elf}"
+OBJDUMP="${OBJDUMP:-riscv64-linux-gnu-objdump}"
+
+[ -f "$ELF" ] || { echo "image: '$ELF' not found" >&2; exit 2; }
+
+# Disassemble the two code sections and print "<function> <mnemonic>" for every floating-point
+# instruction. Every RISC-V floating-point mnemonic starts with 'f' (or 'c.f' when compressed);
+# the only integer ones that do are fence, fence.i and fence.tso.
+fp="$("$OBJDUMP" -d -j .text -j .user.text "$ELF" | awk -F'\t' '
+    /^[0-9a-f]+ <.*>:/ { sym = $0; sub(/^[0-9a-f]+ </, "", sym); sub(/>:.*$/, "", sym); next }
+    NF >= 3 {
+        split($3, m, " ")
+        if (m[1] ~ /^(c\.)?f/ && m[1] !~ /^fence/) print sym " " m[1]
+    }')"
+
+if [ -n "$fp" ]; then
+    count=$(printf '%s\n' "$fp" | wc -l)
+    funcs=$(printf '%s\n' "$fp" | awk '{ print $1 }' | sort -u | wc -l)
+    echo "image: $count floating-point instructions in $funcs functions of the kernel code:" >&2
+    printf '%s\n' "$fp" | awk '{ print $1 }' | sort | uniq -c | sort -rn | head -8 >&2
+    echo "image: the kernel does not save floating-point state (HAL contract H17)" >&2
+    exit 1
+fi
+echo "image: OK (no floating-point instructions)"
