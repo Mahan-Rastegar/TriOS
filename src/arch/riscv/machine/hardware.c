@@ -52,6 +52,18 @@ static void hal_puts(const char *s) {
     }
 }
 
+static void hal_putdec(uint64_t v) {
+    char digits[20];   /* UINT64_MAX has 20 digits */
+    int n = 0;
+    do {
+        digits[n++] = (char)('0' + v % 10);
+        v /= 10;
+    } while (v != 0);
+    while (n > 0) {
+        plat_uart_putc(digits[--n]);
+    }
+}
+
 static void hal_puthex(uint64_t v) {
     hal_puts("0x");
     for (int shift = 60; shift >= 0; shift -= 4) {
@@ -97,8 +109,16 @@ extern char _text_start[], _text_end[], _user_text_start[], _user_text_end[];
 extern char _rodata_start[], _rodata_end[], _data_start[], _data_end[];
 extern char _stack_guard_start[], _stack_guard_end[], _kernel_stack_bottom[], _kernel_stack_top[];
 
-void hal_main(uint64_t dtb) {
+/*
+ * hartid and dtb are the firmware's a0 and a1 at _start. hartid is whichever hart the firmware
+ * started; it is not necessarily 0 (head.S makes sure only one hart gets here).
+ */
+void hal_main(uint64_t hartid, uint64_t dtb) {
     /* stvec and sscratch were already set up in head.S. */
+
+    hal_puts("[kernel] boot hart ");
+    hal_putdec(hartid);
+    hal_puts("\r\n");
 
     rust_mem_init(dtb, (uint64_t)_kernel_start, (uint64_t)_kernel_end);
 
@@ -111,13 +131,15 @@ void hal_main(uint64_t dtb) {
         (uint64_t)_kernel_stack_bottom, (uint64_t)_kernel_stack_top,
         (uint64_t)_kernel_end,
     };
-    uint64_t satp = rust_paging_init(&image, plat_mmio_regions, plat_mmio_region_count);
+    MmioRegion mmio[PLAT_MMIO_COUNT];
+    plat_mmio_regions(hartid, mmio);
+    uint64_t satp = rust_paging_init(&image, mmio, PLAT_MMIO_COUNT);
     if (satp == 0) {
         hal_halt();
     }
     setVSpaceRoot(satp);
 
-    plat_plic_init();
+    plat_plic_init(hartid);
     /* STIE (bit 5): timer, SEIE (bit 9): external interrupts. Both are only taken while in U-mode. */
     asm volatile("csrs sie, %0" :: "r"((1ULL << 5) | (1ULL << 9)));
 

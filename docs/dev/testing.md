@@ -40,6 +40,8 @@ Guidelines:
 See [CI](ci.md). `make smoke` boots the normal kernel for a few seconds and checks the serial output
 (the 128 MiB memory line, PING/PONG, the faulty thread being killed, and the echo of two typed characters). Both `make smoke` and `make ktest` first run two checks on the linked ELF: `scripts/check-image-layout.sh` fails if a section lies outside the regions the kernel page table maps, and `scripts/check-image-code.sh` fails if the image contains a floating-point instruction (the kernel does not save floating-point state, see HAL contract H17) or if integer-overflow checks are not compiled in (`overflow-checks = true` in the release profile).
 
+`make smp-boot` (`scripts/smp-boot-test.sh`) boots the normal kernel at least 12 times with `-smp 4`. OpenSBI starts the kernel on one hart and keeps the others stopped, and which hart it picks changes from boot to boot, so the kernel has to work on any of them. A boot passes when the kernel reports the same boot hart as OpenSBI's banner, both demo threads run, and the typed characters are echoed (which proves the UART interrupt reached the hart the kernel runs on). The test also fails if every boot happened to be on hart 0, since it would then not have tested anything; it keeps booting, up to 40 times, until it has seen another hart.
+
 ## 3. In-kernel tests (`make ktest`)
 
 Unit tests cannot show that the assembly, the trap path and the Rust core work together on real

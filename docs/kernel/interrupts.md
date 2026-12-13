@@ -36,7 +36,7 @@ only while a *user* thread runs. This page lists every way a trap can happen and
   frame being written is valid memory; Phase 2 (paging) must keep every frame mapped in kernel space.
 * **No stack guard.** The 64 KiB kernel stack has no guard page until paging exists (Phase 2); an overflow would
   corrupt memory silently. Kernel code uses little stack today.
-* **The first UART byte.** `plat_plic_init()` enables the UART interrupt before the first thread starts; a byte
+* **The first UART byte.** `plat_plic_init(hartid)` enables the UART interrupt for the boot hart before the first thread starts; a byte
   typed during boot is delivered at the first return to user mode.
 * **A kernel fault is a bug by definition.** There is no recovery. The test build (`make ktest`) turns it into a failing
   exit status.

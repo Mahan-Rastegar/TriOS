@@ -55,3 +55,6 @@ jobs:
 
       - name: In-kernel tests under QEMU
         run: make ktest
+
+      - name: Repeated boots on several harts under QEMU
+        run: make smp-boot

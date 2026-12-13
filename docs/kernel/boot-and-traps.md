@@ -28,24 +28,25 @@ flowchart TD
 
 | Step | Code | What happens | Why |
 |---|---|---|---|
-| 1 | `bnez a0, 3f` | A hart whose id (in `a0`, set by OpenSBI) is not 0 jumps to label 3 and sleeps in `wfi` | Only one hart runs the kernel (see ADR-0005) |
+| 1 | `amoadd.w` on `boot_lottery`, `bnez t1, 3f` | Atomically add 1 to a counter in `.data`. The hart that read 0 is the boot hart and goes on; any hart that reads another value jumps to label 3 and sleeps in `wfi` | Only one hart runs the kernel (see ADR-0005), and the firmware decides which: OpenSBI on QEMU starts hart 0 on some boots and another hart on others. The counter is in `.data` because the boot hart clears `.bss` next, and the `la` that loads its address is not relaxed because `gp` is not set yet |
 | 2 | `csrw sie, zero`, `csrw sip, zero` | Disable all supervisor interrupt sources and clear pending bits | Start from a known state |
 | 3 | `la gp, __global_pointer$` inside `.option norelax` | Initialise the global pointer | The linker may use `gp`-relative addressing for small data; `norelax` prevents the linker from relaxing this very instruction into a `gp`-relative one |
 | 4 | loop at label 1 | Zero `.bss` from `_bss_start` to `_bss_end`, 8 bytes at a time | C and Rust assume zero-initialised statics |
-| 5 | `la sp, _kernel_stack_top`; `mv a0, a1`; `call hal_main` | Use the 64 KiB kernel stack defined in the linker script, pass OpenSBI's device-tree pointer (`a1`) as the first argument, and enter C | C needs a stack; Phase 2 reads the memory size from the DTB |
+| 5 | `la sp, _kernel_stack_top`; `call hal_main` | Use the 64 KiB kernel stack defined in the linker script and enter C. `a0` (this hart's id) and `a1` (OpenSBI's device-tree pointer) are still what the firmware set, so they are `hal_main(hartid, dtb)`'s two arguments | C needs a stack; the memory size comes from the DTB, and the PLIC setup depends on the hart id |
 
 The linker script places the image at `0x80200000`, where OpenSBI jumps for an S-mode payload on QEMU `virt`.
 
 !!! question "Check yourself"
     - Which registers does OpenSBI guarantee at entry (`a0`, `a1`)? What is in `a1`, and why will you need it in Phase 2?
     - What does the `.boot.text` ordering in `linker.lds` guarantee, and why does it matter?
-    - Is "hart 0 is the boot hart" always true? (Not on all real boards; see the review notes.)
+    - Why is "hart 0 is the boot hart" a bad assumption? (Run `make smp-boot`: with `-smp 4` the firmware starts the kernel on a different hart from boot to boot, and on some real boards hart 0 cannot run supervisor code at all.)
+    - Why is `boot_lottery` in `.data` and not in `.bss`, and why is the `la` that loads its address written with `.option norelax`?
 
 ## 2. `hal_main` (`src/arch/riscv/machine/hardware.c`)
 
 1. `stvec` was already set in `head.S` (the low two bits select the mode; `& ~0x3` gives *direct* mode: every trap goes to one address).
 1a. `rust_mem_init(dtb, ...)` reads RAM from the device tree and sets up the frame allocator; `rust_paging_init` builds the kernel page table and the HAL writes `satp` ([memory management](memory.md)).
-2. Initialises the PLIC (UART priority, enable and threshold for hart 0's S-mode context) and sets bits 5 (STIE) and 9 (SEIE) of `sie`: supervisor timer and external interrupts may fire.
+2. Prints the boot hart (`[kernel] boot hart N`) and initialises the PLIC (UART priority, enable and threshold for the S-mode context of that hart: `2N + 1` on QEMU `virt`), then sets bits 5 (STIE) and 9 (SEIE) of `sie`: supervisor timer and external interrupts may fire.
 3. Calls `rust_kernel_init(user_entries, n)`: the Rust side builds one address space per entry point and records the threads in its table.
 4. Asks SBI to raise a timer interrupt `TIMER_TICK_INTERVAL` ticks from now (`sbi_set_timer`).
 5. Switches to thread 0's `satp` and jumps to it with `restore_user_context(rust_get_thread_frame(0))`.

@@ -8,8 +8,8 @@
 
 Aeneas does not support concurrency, and proving a concurrent kernel is a much larger undertaking. seL4 solved the
 same problem for its multicore configuration by taking one **big kernel lock** (BKL) on every kernel entry, so the
-kernel itself remains a sequential program, and that is the approach TriOS follows. `head.S` currently parks every
-hart except hart 0.
+kernel itself remains a sequential program, and that is the approach TriOS follows. `head.S` lets one hart run the
+kernel (the first to arrive, which is the one the firmware starts and not always hart 0) and parks the others.
 
 ## Decision
 

@@ -48,7 +48,7 @@ OBJS = \
 	$(BUILD_DIR)/plat_hardware.o \
 	$(USER_OBJS)
 
-.PHONY: all rust run debug smoke ktest ktest-run test fmt-check license-check clippy clean
+.PHONY: all rust run debug smoke smp-boot ktest ktest-run test fmt-check license-check clippy clean
 
 all: $(KERNEL_ELF)
 
@@ -104,6 +104,11 @@ smoke: $(KERNEL_ELF)
 	NM=$(NM) READELF=$(READELF) scripts/check-image-layout.sh $(KERNEL_ELF)
 	NM=$(NM) OBJDUMP=$(OBJDUMP) scripts/check-image-code.sh $(KERNEL_ELF)
 	QEMU=$(QEMU) KERNEL=$(KERNEL_ELF) scripts/smoke-test.sh
+
+# Boot many times on a 4-hart machine: the firmware starts the kernel on a different hart from
+# boot to boot, and every boot has to work (see scripts/smp-boot-test.sh).
+smp-boot: $(KERNEL_ELF)
+	QEMU=$(QEMU) KERNEL=$(KERNEL_ELF) scripts/smp-boot-test.sh
 
 # In-kernel tests: user-mode programs check the ABI, fault handling and preemption on
 # real (emulated) hardware; the kernel powers QEMU off with the verdict.

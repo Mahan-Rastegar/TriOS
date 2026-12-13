@@ -27,12 +27,16 @@ Two GitHub Actions workflows live in `.github/workflows/`:
 7. **`make ktest`**: builds the separate test flavour of the kernel and runs it under QEMU (see
    [testing](testing.md)). The verdict is QEMU's exit status. Blocking.
 
+8. **`make smp-boot`**: boots the normal kernel repeatedly on a 4-hart QEMU machine and requires every boot to
+   work, whichever hart the firmware starts it on (see [testing](testing.md)). About one minute. Blocking.
+
 ## Running the same checks locally
 
 ```sh
 make fmt-check clippy
 make smoke          # builds first
 make ktest          # in-kernel tests
+make smp-boot       # repeated boots on 4 harts, about a minute
 TIMEOUT=15 MIN_COUNT=5 scripts/smoke-test.sh   # stricter, longer
 ```
 
