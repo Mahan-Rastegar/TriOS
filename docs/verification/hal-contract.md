@@ -21,6 +21,11 @@
 | H9 | `rust_get_thread_frame(i)` returns a pointer that stays valid, since the thread table is a static array. | `ffi.rs` |
 | H10 | A trap taken while kernel code runs never reaches the core; it ends in `hal_kernel_fault`. | `trap_entry` (`sscratch == 0`) |
 | H11 | The core's console and power functions (`plat_uart_putc`, `plat_poweroff`) only have the effect their names say. They are not used by the verified part. | `console.rs` |
+| H12 | A non-null, 4-byte-aligned `dtb` passed to `rust_mem_init` points to readable memory holding the 8-byte header and, if the magic number is right, `totalsize` bytes (the core accepts 40 bytes to 2 MiB). The MMU is still off, so it is a physical address. With no usable tree the core assumes 128 MiB of RAM at `0x80000000` (QEMU `virt`'s default); on a machine with less it would hand out memory that does not exist. | OpenSBI boot protocol (`a1` at entry); `dtb_slice`, `FALLBACK_REGION` |
+| H13 | The `ImageLayout` that `hal_main` passes to `rust_paging_init` is built from the linker script's symbols and describes the image that is really loaded. The core checks its shape (page-aligned, ascending, guard page directly below the stack); that the symbols match the ELF is checked at build time by `scripts/check-image-layout.sh` (run by `make smoke` and `make ktest`). | `linker.lds`, `hal_main`, `ImageLayout::check` |
+| H14 | `plat_mmio_regions` lists every device register block the kernel touches (today the test finisher, the PLIC up to the supervisor claim/complete register, and the UART) and nothing else. The core maps exactly these, read/write and never executable; every other device address faults. | `src/plat/*/machine/hardware.c` |
+| H15 | The HAL activates an address space only by writing `satp` and then executing `sfence.vma` (a full flush), as `setVSpaceRoot` does: once for the kernel map (the value `rust_paging_init` returns; 0 means failure and the HAL halts), once for the first thread, and on a thread switch when `next_satp` is non-zero and differs from the current `satp`. It executes `sfence.vma` alone when `flush_tlb` is set. | `hal_main`, `hal_dispatch_trap`, `setVSpaceRoot` |
+| H16 | While the MMU is on, every frame the allocator can hand out is reachable at its physical address: the kernel map identity-maps the RAM above the kernel image read/write (never executable), and every user address space contains that map. The firmware area below the kernel is unmapped and never allocated. Before the MMU is on, physical addressing gives the same result. `IdentityMem` relies on this to read and write page tables and user frames. | [ADR-0010](../adr/0010-kernel-address-space-layout.md), `layout::build_kernel_map`, `rust_mem_init` (reserves RAM start to kernel end) |
 
 ## Where `unsafe` is allowed
 
@@ -29,7 +34,7 @@
 | `ffi.rs`: `kernel()` | the one access path to the global `KernelState` | H1 |
 | `ffi.rs`: `rust_kernel_init` | builds a slice from a C pointer and length; reads the user-text section of the image | the caller passes a valid array (`user_entries`); the section is inside the image, mapped R |
 | `ffi.rs`: `rust_mem_init`, `dtb_slice` | turns the firmware's pointer into a slice | H12; header is checked before the size is trusted |
-| `ffi.rs`: `rust_paging_init`, `IdentityMem` | raw reads and writes of page-table frames | frames come from the allocator, identity-mapped (H16) |
+| `ffi.rs`: `rust_paging_init`, `IdentityMem` | reads the `ImageLayout`, builds a slice from the platform's MMIO list, and does raw reads and writes of page-table frames | `hal_main` passes a valid `ImageLayout` and the static `plat_mmio_regions` array (H13, H14); frames come from the allocator, identity-mapped (H16) |
 | `ffi.rs`: `frames()` | access to the global allocator | same single-hart argument as `kernel()` |
 | `ffi.rs`: `rust_get_thread_frame` | returns a raw pointer into the static table | index is range-checked |
 | `console.rs` | calls C functions | they are plain polling register accesses |
