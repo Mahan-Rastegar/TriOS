@@ -9,10 +9,16 @@
 #    sections drags hundreds of them in from the compiler's math routines, so this is
 #    checked on the final image and not on the sources.
 #
+# 2. Integer overflow is checked. The release profile sets `overflow-checks = true`, so
+#    arithmetic that overflows reaches the panic handler instead of wrapping silently into
+#    a plausible wrong address. The image then contains the panic functions the compiler
+#    calls for that; if the profile setting is lost, they disappear.
+#
 # usage: scripts/check-image-code.sh [kernel.elf]
 set -eu
 ELF="${1:-build/kernel.elf}"
 OBJDUMP="${OBJDUMP:-riscv64-linux-gnu-objdump}"
+NM="${NM:-riscv64-linux-gnu-nm}"
 
 [ -f "$ELF" ] || { echo "image: '$ELF' not found" >&2; exit 2; }
 
@@ -34,4 +40,10 @@ if [ -n "$fp" ]; then
     echo "image: the kernel does not save floating-point state (HAL contract H17)" >&2
     exit 1
 fi
-echo "image: OK (no floating-point instructions)"
+
+if ! "$NM" "$ELF" | grep -q 'panic_const_add_overflow'; then
+    echo "image: no overflow-check panic function in the image; is 'overflow-checks = true' still" >&2
+    echo "image: set in [profile.release] of src/kernel/Cargo.toml?" >&2
+    exit 1
+fi
+echo "image: OK (no floating-point instructions, overflow checks compiled in)"

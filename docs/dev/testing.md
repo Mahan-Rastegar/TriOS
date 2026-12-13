@@ -38,7 +38,7 @@ Guidelines:
 ## 2. Smoke test
 
 See [CI](ci.md). `make smoke` boots the normal kernel for a few seconds and checks the serial output
-(the 128 MiB memory line, PING/PONG, the faulty thread being killed, and the echo of two typed characters). Both `make smoke` and `make ktest` first run two checks on the linked ELF: `scripts/check-image-layout.sh` fails if a section lies outside the regions the kernel page table maps, and `scripts/check-image-code.sh` fails if the image contains a floating-point instruction (the kernel does not save floating-point state, see HAL contract H17).
+(the 128 MiB memory line, PING/PONG, the faulty thread being killed, and the echo of two typed characters). Both `make smoke` and `make ktest` first run two checks on the linked ELF: `scripts/check-image-layout.sh` fails if a section lies outside the regions the kernel page table maps, and `scripts/check-image-code.sh` fails if the image contains a floating-point instruction (the kernel does not save floating-point state, see HAL contract H17) or if integer-overflow checks are not compiled in (`overflow-checks = true` in the release profile).
 
 ## 3. In-kernel tests (`make ktest`)
 

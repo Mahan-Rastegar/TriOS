@@ -102,7 +102,7 @@ debug: $(KERNEL_ELF)
 # Boot under QEMU for a few seconds and check the PING/PONG output.
 smoke: $(KERNEL_ELF)
 	NM=$(NM) READELF=$(READELF) scripts/check-image-layout.sh $(KERNEL_ELF)
-	OBJDUMP=$(OBJDUMP) scripts/check-image-code.sh $(KERNEL_ELF)
+	NM=$(NM) OBJDUMP=$(OBJDUMP) scripts/check-image-code.sh $(KERNEL_ELF)
 	QEMU=$(QEMU) KERNEL=$(KERNEL_ELF) scripts/smoke-test.sh
 
 # In-kernel tests: user-mode programs check the ABI, fault handling and preemption on
@@ -112,7 +112,7 @@ ktest:
 
 ktest-run: $(KERNEL_ELF)
 	NM=$(NM) READELF=$(READELF) scripts/check-image-layout.sh $(KERNEL_ELF)
-	OBJDUMP=$(OBJDUMP) scripts/check-image-code.sh $(KERNEL_ELF)
+	NM=$(NM) OBJDUMP=$(OBJDUMP) scripts/check-image-code.sh $(KERNEL_ELF)
 	QEMU=$(QEMU) KERNEL=$(KERNEL_ELF) scripts/ktest.sh
 
 # Unit tests of the Rust core, run on the host (not under QEMU), with and without

@@ -21,3 +21,9 @@ panic = "abort"
 panic = "abort"
 opt-level = 2
 lto = true
+# Release builds are the ones that run on hardware. Without this, `a + b` wraps silently
+# on overflow there (it only panics in debug builds), so an address computation that
+# overflows would produce a plausible wrong address. With it, the overflow reaches the
+# panic handler, which prints the source line. The cost is a compare and a branch per
+# checked operation.
+overflow-checks = true
