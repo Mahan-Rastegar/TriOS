@@ -63,11 +63,70 @@ Unit tests cannot show that the assembly, the trap path and the Rust core work t
 | 7 | `user_ktest_fault_kernel` | loads from kernel text: scause 0xd |
 | 8 | `user_ktest_fault_wtext` | stores to its own read-execute code: scause 0xf |
 | 9 | `user_ktest_fault_exec` | jumps into its non-executable data page: scause 0xc |
+| 10 | `user_ktest_fault_below_stack` | stores below its stack page, as a stack overflow would: scause 0xf at `0x401feff0` |
+| 11 | `user_ktest_fault_uart` | stores to the UART, which only the kernel may touch: scause 0xf |
+| 12 | `user_ktest_fault_jump_kernel` | jumps to the kernel's first instruction: scause 0xc |
+| 13 | `user_ktest_fault_noncanonical` | loads from `0x0000800000000000`, which is not an Sv39 address: scause 0xd |
+| 14 | `user_ktest_fault_misaligned_amo` | `amoadd.w` on an odd address: address misaligned (the specification says cause 6, QEMU 8.2 reports 4, so the script accepts both) |
+| 15 | `user_ktest_fault_csr` | writes `satp`: illegal instruction |
+| 16 | `user_ktest_fault_sret` | executes `sret`: illegal instruction |
+| 17 | `user_ktest_fault_ebreak` | executes `ebreak`: breakpoint (scause 3) |
+| 18 | `user_ktest_fault_fp` | executes a floating-point instruction: illegal instruction, because `sstatus.FS` is off (HAL contract H17) |
 
+The test flavour has 24 thread slots instead of 16, so that every misbehaviour gets a thread of its own.
+`scripts/ktest.sh` reads the kernel's `thread N killed: scause=... stval=...` lines and checks the cause and the
+address of each kill. `user_ktest_fault_fp` holds the one floating-point instruction that is allowed in an image;
+`scripts/check-image-code.sh` knows it by name.
 The checker finishes with `SYS_KTEST_DONE` (number 63, present only in this flavour). The kernel then also
-verifies that exactly threads 1, 3 and 4 to 9 are dead, prints `KTEST PASS` or `KTEST FAIL: ...`, and powers QEMU off
+verifies that exactly threads 1, 3 and 4 to 18 are dead (a failure names the threads that are wrong), prints `KTEST PASS` or `KTEST FAIL: ...`, and powers QEMU off
 through QEMU's `sifive_test` finisher device, so **QEMU's exit status is the verdict**. A kernel panic, a trap in
 kernel mode or a broken scheduler invariant also end in a failing exit status, and a hang ends in the 20 s timeout.
 
 To add a check: append it to `user_ktest_check` with the next check number, using `EXPECT_RESULT` or
-`EXPECT_REG`; the number in `KTEST FAIL` tells you which one failed.
+`EXPECT_REG`; the number in `KTEST FAIL` tells you which one failed. To add a misbehaving program, give it a
+thread (and a bit in `KTEST_EXPECTED_DEAD_MASK` in `ffi.rs`) and a line in `scripts/ktest.sh`.
+
+### Faults in the kernel itself (`scripts/kfault-test.sh`)
+
+User programs cannot show that the *kernel's* protections hold: a fault in kernel mode is a bug and stops the
+machine. So the test flavour has a second mode. If the kernel command line says `kfault=N` (QEMU:
+`-append "kfault=3"`), `hal_main` reads it before paging is on (the device-tree blob is not mapped afterwards),
+builds everything as usual, and then, in kernel mode with the kernel's own page table active, makes access number N of
+a table in `src/arch/riscv/machine/hardware.c`. The trap handler compares the cause and the address with the table,
+prints `KTEST KFAULT PASS case N (...)` or `FAIL`, and powers QEMU off with status 0 or 1.
+
+| Cases | What the kernel does | Protection it checks |
+|---|---|---|
+| 1 to 3 | stores to its code, its read-only data, the user-code templates | no page is writable and executable; read-only stays read-only |
+| 4, 5 | stores to the first and the last word of the stack guard | the guard page is unmapped |
+| 6 to 10 | loads from page 0, from the firmware at the start of RAM, from the page below the kernel, from the first address past RAM (the script runs QEMU's default 128 MiB), from a device window that is not mapped | what the kernel does not map, it cannot touch |
+| 11 | loads from a non-canonical address | the MMU rejects it |
+| 12 to 14 | jumps into the kernel's data, into RAM above the image, into the stack | RAM and data are never executable |
+| 15 | recurses until the stack runs into the guard | an overflow is caught, and the trap handler survives it because it resets `sp` |
+
+Addresses come from the linker symbols, so the table follows the layout. `scripts/kfault-test.sh` boots every case
+(it learns the number of cases from case 1 and fails if there are fewer than 15), then asks for a case that does not
+exist and expects a failure, then boots without `kfault` and expects the normal test. The whole script takes a few
+seconds, and `make ktest` runs it after `scripts/ktest.sh`.
+
+To check that the test can fail, break a protection on purpose in `layout::build_kernel_map` and boot every case.
+(`scripts/kfault-test.sh` stops at the first case that fails; to list all of them, boot each case yourself with
+`-append "kfault=N"`.) When the test was written, each of these changes was made alone and made exactly the cases
+named stop passing, and no others:
+
+| Change in `build_kernel_map` | Cases that fail |
+|---|---|
+| kernel code also writable | 1 |
+| read-only data writable | 2 |
+| user-code templates writable | 3 |
+| stack guard page mapped | 4, 5, 15 |
+| page 0 mapped | 6 |
+| firmware range (`0x80000000` up to the kernel) mapped | 7, 8 |
+| one page past the end of RAM mapped | 9 |
+| the device page after the UART (`0x10001000`) mapped | 10 |
+| kernel data executable | 12 |
+| RAM executable | 13 |
+| kernel stack executable | 14 |
+
+Case 11 checks the MMU's own rule for non-canonical addresses, which `layout.rs` cannot break. With none of the
+changes all 15 cases pass.

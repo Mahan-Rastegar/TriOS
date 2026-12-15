@@ -203,8 +203,8 @@ A user-mode page fault kills the thread and the kernel reports the cause:
 | boot log has the memory line; section layout | `make smoke`, `scripts/check-image-layout.sh` |
 | 128 MiB to 300 GiB of RAM, several banks, reserved ranges, RAM out of reach, RAM in the user window, a tree that puts the kernel outside RAM, all on the real kernel | `make mem-scale` (`scripts/mem-scale-test.sh`, `scripts/dtb-memory.py`) |
 | address-space isolation (two threads, same addresses, different data) | `make ktest`, threads 4 and 5 |
-| unmapped load, kernel load, store to code, execute from data each kill the thread with the right cause | `make ktest`, threads 6 to 9 |
-| W^X, stack guard, null page and firmware faults **in the kernel** | by hand: see the Phase 2 review notes (no automated test, because a kernel fault stops the machine) |
+| user programs that load from unmapped memory or the kernel, store to code, to the UART or below the stack, jump to data or to the kernel, use a non-canonical address, a misaligned AMO, `csr satp`, `sret`, `ebreak` or a floating-point instruction each get killed with the right cause and address | `make ktest`, threads 6 to 18 |
+| W^X, the stack guard, page 0, the firmware and device ranges, and an overflow of the kernel stack, **in the kernel** | `make ktest`, `scripts/kfault-test.sh`: one boot per fault, 15 in all |
 
 ## Not done yet
 

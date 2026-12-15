@@ -59,5 +59,17 @@ expect_kill 6 0xd 0x40010000 "load from unmapped user address"
 expect_kill 7 0xd 0x80200000 "load from kernel memory"
 expect_kill 8 0xf 0x40000000 "store to own code"
 expect_kill 9 0xc 0x40100000 "execute from data"
+# Everything else a user program should not be able to do. The patterns are regular expressions.
+any_value='0x[0-9a-f]+'
+expect_kill 10 0xf 0x401feff0 "store below the stack page (overflow)"
+expect_kill 11 0xf 0x10000000 "store to the UART"
+expect_kill 12 0xc 0x80200000 "jump to kernel code"
+expect_kill 13 0xd 0x800000000000 "load from a non-canonical address"
+# The specification says store/AMO address misaligned (6); QEMU 8.2 reports load misaligned (4).
+expect_kill 14 '0x[46]' 0x40100001 "misaligned AMO"
+expect_kill 15 0x2 "$any_value" "write to satp (illegal instruction)"
+expect_kill 16 0x2 "$any_value" "sret in user mode (illegal instruction)"
+expect_kill 17 0x3 "$any_value" "ebreak (breakpoint)"
+expect_kill 18 0x2 "$any_value" "floating-point instruction with sstatus.FS off (illegal instruction)"
 
 echo "ktest: OK"

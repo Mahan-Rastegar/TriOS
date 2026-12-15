@@ -25,6 +25,11 @@ typedef struct {
  * kernel_end) is the kernel image. Prints the memory map and initialises the frame
  * allocator. Must be called once, before rust_kernel_init(). */
 void rust_mem_init(uint64_t dtb, uint64_t kernel_start, uint64_t kernel_end);
+#ifdef KTEST
+/* Test build only: the number after "kfault=" in the kernel command line, or 0. Must be called
+ * while the MMU is still off, because the device-tree blob is not mapped afterwards. */
+uint64_t rust_ktest_fault_case(uint64_t dtb);
+#endif
 /* Section boundaries of the kernel image, from linker.lds. Same layout as ImageLayout in
  * src/kernel/src/layout.rs. */
 typedef struct {

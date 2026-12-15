@@ -90,8 +90,9 @@ pub fn exception_name(scause: u64) -> &'static str {
     }
 }
 
-/// Size of the fixed thread table.
-pub const MAX_THREADS: usize = 16;
+/// Size of the fixed thread table. The test build has more slots because `user/ktest.S` runs one
+/// thread for every misbehaviour it checks.
+pub const MAX_THREADS: usize = if cfg!(feature = "ktest") { 24 } else { 16 };
 
 /// Value of `HalAction::next_thread_idx` when no thread is runnable.
 pub const NO_THREAD: u32 = u32::MAX;

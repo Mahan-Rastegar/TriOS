@@ -12,11 +12,24 @@
  * Thread 7  ..._fault_kernel    loads from a kernel address (0x80200000) -> load page fault
  * Thread 8  ..._fault_wtext     stores to its own (read-execute) code    -> store page fault
  * Thread 9  ..._fault_exec      jumps into its (non-executable) data page -> instruction page fault
+ * Thread 10 ..._fault_below_stack stores below its stack page, as an overflow would -> store page fault
+ * Thread 11 ..._fault_uart      stores to the UART (mapped for the kernel only)  -> store page fault
+ * Thread 12 ..._fault_jump_kernel jumps to the kernel's first instruction        -> instruction page fault
+ * Thread 13 ..._fault_noncanonical loads from 0x0000800000000000 (not an Sv39 address) -> load page fault
+ * Thread 14 ..._fault_misaligned_amo does an amoadd.w on an odd address          -> address misaligned
+ * Thread 15 ..._fault_csr       writes satp                                      -> illegal instruction
+ * Thread 16 ..._fault_sret      executes sret                                    -> illegal instruction
+ * Thread 17 ..._fault_ebreak    executes ebreak                                  -> breakpoint
+ * Thread 18 ..._fault_fp        executes a floating-point instruction            -> illegal instruction
+ *                               (sstatus.FS is off, HAL contract H17)
  *
  * The checker reports through SYS_KTEST_DONE (a test-build-only call): code 0 means
  * every check passed, any other value is the number of the failed check. The kernel
- * then also verifies which threads ended up dead (expected: 1, 3 and 4 to 9) before it
- * powers QEMU off with the verdict.
+ * then also verifies which threads ended up dead (expected: 1, 3 and 4 to 18) before it
+ * powers QEMU off with the verdict. scripts/ktest.sh checks why each of them died.
+ *
+ * user_ktest_fault_fp is the one place where a floating-point instruction is deliberate;
+ * scripts/check-image-code.sh knows it by name.
  */
 #include <trios_abi.h>
 
@@ -31,6 +44,15 @@
 .globl user_ktest_fault_kernel
 .globl user_ktest_fault_wtext
 .globl user_ktest_fault_exec
+.globl user_ktest_fault_below_stack
+.globl user_ktest_fault_uart
+.globl user_ktest_fault_jump_kernel
+.globl user_ktest_fault_noncanonical
+.globl user_ktest_fault_misaligned_amo
+.globl user_ktest_fault_csr
+.globl user_ktest_fault_sret
+.globl user_ktest_fault_ebreak
+.globl user_ktest_fault_fp
 
 /* Report failure number \n and stop. */
 .macro FAIL n
@@ -191,3 +213,49 @@ user_ktest_fault_wtext:
 user_ktest_fault_exec:
     li      t0, 0x40100000          /* USER_DATA: read+write, not executable */
     jr      t0
+
+/*
+ * More things a user program must not be able to do. Each is killed with the cause noted in
+ * the header; scripts/ktest.sh checks the cause and the address.
+ */
+user_ktest_fault_below_stack:
+    li      t0, 0x1010
+    sub     sp, sp, t0              /* sp = 0x401feff0: the unmapped guard page under the stack */
+    sd      zero, 0(sp)
+    j       .
+
+user_ktest_fault_uart:
+    li      t0, 0x10000000          /* UART0: mapped for the kernel, not user-accessible */
+    sb      zero, 0(t0)
+    j       .
+
+user_ktest_fault_jump_kernel:
+    li      t0, 0x80200000          /* the kernel's first instruction */
+    jr      t0
+
+user_ktest_fault_noncanonical:
+    li      t0, 1
+    slli    t0, t0, 47              /* 0x0000800000000000: bit 47 set, bit 38 clear */
+    ld      t1, 0(t0)
+    j       .
+
+user_ktest_fault_misaligned_amo:
+    li      t0, 0x40100001          /* inside the data page, but odd */
+    amoadd.w t1, zero, (t0)
+    j       .
+
+user_ktest_fault_csr:
+    csrw    satp, zero
+    j       .
+
+user_ktest_fault_sret:
+    sret
+    j       .
+
+user_ktest_fault_ebreak:
+    ebreak
+    j       .
+
+user_ktest_fault_fp:
+    fadd.d  ft0, ft0, ft0           /* sstatus.FS is off, so this must trap */
+    j       .

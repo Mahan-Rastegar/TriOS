@@ -417,11 +417,11 @@ fn report(event: Event) {
 }
 
 /// Threads that the in-kernel test expects to be dead at the end: 1 (illegal
-/// instruction), 3 (called `SYS_EXIT`), the isolation threads 4 and 5 and the four memory
-/// fault threads 6 to 9, see
-/// `user/ktest.S`.
+/// instruction), 3 (called `SYS_EXIT`), the isolation threads 4 and 5 and the thirteen
+/// threads 6 to 18 that misbehave in some way and must be killed, see `user/ktest.S`.
+/// Thread 0 (the checker) and 2 (the spinner) are still alive.
 #[cfg(feature = "ktest")]
-const KTEST_EXPECTED_DEAD_MASK: u32 = 0b11_1111_1010;
+const KTEST_EXPECTED_DEAD_MASK: u32 = 0b111_1111_1111_1111_1010;
 
 /// The test program has finished: print the verdict and power QEMU off with it.
 #[cfg(feature = "ktest")]
@@ -430,12 +430,24 @@ fn ktest_done(code: u64, dead_mask: u32) {
         kprintln!("\nKTEST PASS");
         console::poweroff(0);
     }
-    kprintln!(
-        "\nKTEST FAIL: check {} failed, dead threads {:#b} (expected {:#b})",
-        code,
-        dead_mask,
-        KTEST_EXPECTED_DEAD_MASK
+    kprint!("\nKTEST FAIL: check {} failed", code);
+    let list = |label: &str, mask: u32| {
+        if mask != 0 {
+            kprint!("; {}:", label);
+            for tid in (0..u32::BITS).filter(|t| mask & (1 << t) != 0) {
+                kprint!(" {}", tid);
+            }
+        }
+    };
+    list(
+        "alive, should be dead",
+        KTEST_EXPECTED_DEAD_MASK & !dead_mask,
     );
+    list(
+        "dead, should be alive",
+        dead_mask & !KTEST_EXPECTED_DEAD_MASK,
+    );
+    kprintln!();
     console::poweroff(1);
 }
 
@@ -452,6 +464,28 @@ pub extern "C" fn rust_get_thread_frame(thread_idx: u32) -> *mut TrapFrame {
     // SAFETY: see `kernel()`; `idx` is in range. The frame has a fixed address
     // because the table is a static array.
     unsafe { core::ptr::addr_of_mut!(kernel().threads[idx].frame) }
+}
+
+/// Which kernel-mode fault the test build should provoke on this boot: the number after
+/// `kfault=` in the kernel command line (`-append "kfault=3"` under QEMU), or 0 if there is none
+/// or it cannot be read. Test builds only; see `scripts/kfault-test.sh`.
+///
+/// The device-tree blob is not part of the kernel's address space once paging is on, so the HAL
+/// must call this before it enables paging.
+///
+/// # Safety
+///
+/// Same as `rust_mem_init`: `dtb` is the pointer OpenSBI passed (or 0).
+#[cfg(feature = "ktest")]
+#[no_mangle]
+pub unsafe extern "C" fn rust_ktest_fault_case(dtb: u64) -> u64 {
+    let Ok(Some(blob)) = dtb_slice(dtb) else {
+        return 0;
+    };
+    match dtb::bootargs(blob) {
+        Ok(Some(args)) => dtb::bootarg_u64(args, b"kfault").unwrap_or(0),
+        _ => 0,
+    }
 }
 
 /// Build the kernel's address space and return the `satp` value that activates it,

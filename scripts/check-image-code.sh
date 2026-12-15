@@ -25,11 +25,15 @@ NM="${NM:-riscv64-linux-gnu-nm}"
 # Disassemble the two code sections and print "<function> <mnemonic>" for every floating-point
 # instruction. Every RISC-V floating-point mnemonic starts with 'f' (or 'c.f' when compressed);
 # the only integer ones that do are fence, fence.i and fence.tso.
+#
+# One function is allowed to have one: user_ktest_fault_fp, in the test build's user programs
+# (user/ktest.S), executes a single floating-point instruction on purpose, to check that a user
+# thread, which starts with sstatus.FS off, is killed for it. It is matched by exact name.
 fp="$("$OBJDUMP" -d -j .text -j .user.text "$ELF" | awk -F'\t' '
     /^[0-9a-f]+ <.*>:/ { sym = $0; sub(/^[0-9a-f]+ </, "", sym); sub(/>:.*$/, "", sym); next }
     NF >= 3 {
         split($3, m, " ")
-        if (m[1] ~ /^(c\.)?f/ && m[1] !~ /^fence/) print sym " " m[1]
+        if (m[1] ~ /^(c\.)?f/ && m[1] !~ /^fence/ && sym != "user_ktest_fault_fp") print sym " " m[1]
     }')"
 
 if [ -n "$fp" ]; then

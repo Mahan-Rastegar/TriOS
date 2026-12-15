@@ -117,7 +117,8 @@ mem-scale: $(KERNEL_ELF)
 	QEMU=$(QEMU) KERNEL=$(KERNEL_ELF) scripts/mem-scale-test.sh
 
 # In-kernel tests: user-mode programs check the ABI, fault handling and preemption on
-# real (emulated) hardware; the kernel powers QEMU off with the verdict.
+# real (emulated) hardware; the kernel powers QEMU off with the verdict. The second script boots
+# once per kernel-mode fault (W^X, stack guard, unmapped page 0 ...) and checks each trap.
 ktest:
 	$(MAKE) KTEST=1 ktest-run
 
@@ -125,6 +126,7 @@ ktest-run: $(KERNEL_ELF)
 	NM=$(NM) READELF=$(READELF) scripts/check-image-layout.sh $(KERNEL_ELF)
 	NM=$(NM) OBJDUMP=$(OBJDUMP) scripts/check-image-code.sh $(KERNEL_ELF)
 	QEMU=$(QEMU) KERNEL=$(KERNEL_ELF) scripts/ktest.sh
+	QEMU=$(QEMU) KERNEL=$(KERNEL_ELF) scripts/kfault-test.sh
 
 # Unit tests of the Rust core, run on the host (not under QEMU), with and without
 # the `ktest` feature (which adds one more system call).

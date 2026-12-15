@@ -25,7 +25,8 @@ Two GitHub Actions workflows live in `.github/workflows/`:
    UART interrupt), and no `KERNEL PANIC` banner is printed.
 
 7. **`make ktest`**: builds the separate test flavour of the kernel and runs it under QEMU (see
-   [testing](testing.md)). The verdict is QEMU's exit status. Blocking.
+   [testing](testing.md)): user programs that misbehave in fourteen ways, then one boot for each of fifteen faults
+   the kernel provokes in itself. The verdict is QEMU's exit status. Blocking.
 
 8. **`make smp-boot`**: boots the normal kernel repeatedly on a 4-hart QEMU machine and requires every boot to
    work, whichever hart the firmware starts it on (see [testing](testing.md)). About one minute. Blocking.

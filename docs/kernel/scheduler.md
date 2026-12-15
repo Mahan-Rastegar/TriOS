@@ -5,7 +5,7 @@ Source: `src/kernel/src/sched.rs`.
 
 ## Data
 
-The kernel has a fixed table of `MAX_THREADS` (16) threads. There is no allocation: a
+The kernel has a fixed table of `MAX_THREADS` (16) threads (24 in the test build). There is no allocation: a
 thread is a slot holding its saved registers (`TrapFrame`) and a `ThreadState`.
 
 ```mermaid

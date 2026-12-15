@@ -37,8 +37,8 @@ only while a *user* thread runs. This page lists every way a trap can happen and
   is part of the kernel's read-write data, and the kernel map is part of every address space (HAL contract H9, H16).
 * **The kernel stack has a guard page.** The 64 KiB stack has an unmapped page directly below it
   ([ADR-0010](../adr/0010-kernel-address-space-layout.md)), so an overflow is a store page fault in the kernel. It
-  ends in `hal_kernel_fault` (case 6 above, which resets `sp` first) instead of corrupting memory silently. That
-  path is checked only by hand today.
+  ends in `hal_kernel_fault` (case 6 above, which resets `sp` first) instead of corrupting memory silently. The
+  test build recurses on purpose until it hits the guard (`make ktest`, kernel-fault case 15).
 * **The first UART byte.** `plat_plic_init(hartid)` enables the UART interrupt for the boot hart before the first thread starts; a byte
   typed during boot is delivered at the first return to user mode.
 * **A kernel fault is a bug by definition.** There is no recovery. The test build (`make ktest`) turns it into a failing
@@ -49,6 +49,8 @@ only while a *user* thread runs. This page lists every way a trap can happen and
 * Case 4 and 2: unit tests (`every_exception_cause_other_than_ecall_kills`, `timer_interrupt_rotates_...`) and
   `make ktest` (illegal instruction thread, spinner preempted by the timer).
 * Case 3: the smoke test types two characters and expects both echoes.
-* Cases 6 and 7: checked by hand on this platform by temporarily adding a load from address 0, once in `hal_main` and once
-  right after `stvec` is set in `_start`; both produced the register report (`scause=5`) and stopped. There is no automated
-  test yet (it needs a deliberately crashing kernel flavour).
+* Cases 6 and 7: `scripts/kfault-test.sh` (part of `make ktest`) boots the test flavour once for each of 15 faults the
+  kernel provokes in itself with paging on (stores to code, loads from page 0 and the firmware, jumps into data, a stack
+  overflow, ...) and checks the cause and the address that the trap reports. A fault *before* paging is on, right after
+  `stvec` is set in `_start`, was checked by hand: it produced the register report (`scause=5`, an access fault, since
+  there is no page table yet) and stopped.
