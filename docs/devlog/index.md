@@ -1,5 +1,10 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Devlog
 
-!!! info "Stub"
-    One dated file per working session: goal, what I did, what broke, what I learned, next.
+One dated file per working session: goal, what was done, what broke, what was learned, next.
+
+| Date | Entry |
+|---|---|
+| 2026-12-10 | [Phase 0](2026-12-10-phase-0.md) |
+| 2026-12-11 | [Phase 1](2026-12-11-phase-1.md) |
+| 2026-12-12 | [Phase 2](2026-12-12-phase-2.md) |

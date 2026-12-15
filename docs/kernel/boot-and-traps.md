@@ -37,7 +37,7 @@ flowchart TD
 The linker script places the image at `0x80200000`, where OpenSBI jumps for an S-mode payload on QEMU `virt`.
 
 !!! question "Check yourself"
-    - Which registers does OpenSBI guarantee at entry (`a0`, `a1`)? What is in `a1`, and why will you need it in Phase 2?
+    - Which registers does OpenSBI guarantee at entry (`a0`, `a1`)? What is in `a1`, and what does the kernel read from it? (The device tree: the RAM banks and the ranges the firmware reserves; see [memory management](memory.md).)
     - What does the `.boot.text` ordering in `linker.lds` guarantee, and why does it matter?
     - Why is "hart 0 is the boot hart" a bad assumption? (Run `make smp-boot`: with `-smp 4` the firmware starts the kernel on a different hart from boot to boot, and on some real boards hart 0 cannot run supervisor code at all.)
     - Why is `boot_lottery` in `.data` and not in `.bss`, and why is the `la` that loads its address written with `.option norelax`?
@@ -88,13 +88,13 @@ The offsets in `traps.S`, the C `TrapFrame` and the Rust `TrapFrame` must agree.
 2. Applies it: switch `satp` (address space) or flush the TLB, re-arm the timer, acknowledge an external interrupt.
 3. Returns the frame of the thread to run next (`rust_get_thread_frame(action.next_thread_idx)`).
 
-Only the `next_thread_idx` and `next_timer_cmp` fields are used today; the others are placeholders for Phase 2 and Phase 1 (PLIC).
+All five fields of `HalAction` are used: `next_thread_idx` (which frame to resume), `next_timer_cmp` (when the next tick is due), `next_satp` (the address space to switch to; the HAL writes it, followed by `sfence.vma`, only when it is non-zero and differs from the current one), `flush_tlb` (a flush without a switch) and `ack_external_irq` (the PLIC interrupt number to complete).
 
 ## 6. What the Rust side does (`src/kernel/src/sched.rs`)
 
 | `scause` | Meaning | Action |
 |---|---|---|
-| 8 | `ecall` from U-mode | advance `sepc` by 4, dispatch on `a7`: 1 = `PUTC`, 2 = `YIELD` (switch to the next thread), else `a0 = u64::MAX` |
+| 8 | `ecall` from U-mode | advance `sepc` by 4 and dispatch on `a7` (see the [system call ABI](../spec/syscall-abi.md)): `PUTC`, `YIELD` (switch to the next thread), `EXIT`, `GETTID`; any other number returns `ERR_NOSYS` in `a0` |
 | `1<<63 \| 5` | supervisor timer interrupt | switch to the next thread, request the next tick |
 | `1<<63 \| 9` | supervisor external interrupt (the PLIC) | the HAL has already claimed the interrupt number and, for the UART (source 10), read the byte; the core reports `UartInput(byte)`, the interrupt is completed (`ack_external_irq`) and the interrupted thread keeps running |
 | other interrupt (top bit set) | not enabled by the kernel | ignored |

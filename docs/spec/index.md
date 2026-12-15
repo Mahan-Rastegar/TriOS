@@ -9,4 +9,4 @@ Normative documents: what the kernel promises.
 | Capabilities | planned, Phase 4 |
 | IPC | planned, Phase 4 |
 | Boot protocol | planned, Phase 4 |
-| Memory model | planned, Phase 2 |
+| Memory model | planned, Phase 4 (with untyped memory); until then see [memory management](../kernel/memory.md) and [ADR-0011](../adr/0011-untyped-memory-from-region-set.md) |

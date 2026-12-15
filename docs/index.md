@@ -5,8 +5,8 @@ TriOS is a research microkernel for RISC-V 64: capability-based, written around 
 small Rust core, with the goal of proving that core correct in Lean 4 using Aeneas.
 
 !!! warning "Status"
-    Early research prototype. Today it boots under QEMU and round-robin schedules two
-    demo threads. See the [roadmap](https://github.com/Mahan-Rastegar/TriOS/blob/master/ROADMAP.md)
+    Early research prototype (Phase 2 complete). Today it boots under QEMU, gives each user thread its own Sv39
+    address space, preempts threads with the timer, and kills a thread that faults without harming the others. See the [roadmap](https://github.com/Mahan-Rastegar/TriOS/blob/master/ROADMAP.md)
     for what is planned.
 
 ## How these docs are organised

@@ -33,9 +33,12 @@ only while a *user* thread runs. This page lists every way a trap can happen and
 
 * **The swap window in `trap_entry`.** Between `csrrw t0, sscratch, t0` and `csrrw t1, sscratch, zero`, `sscratch`
   holds the user's `t0`, not 0. A fault there would be misread as a user trap. It cannot happen as long as the
-  frame being written is valid memory; Phase 2 (paging) must keep every frame mapped in kernel space.
-* **No stack guard.** The 64 KiB kernel stack has no guard page until paging exists (Phase 2); an overflow would
-  corrupt memory silently. Kernel code uses little stack today.
+  frame being written is valid memory. With paging on that holds: the frames are in the static thread table, which
+  is part of the kernel's read-write data, and the kernel map is part of every address space (HAL contract H9, H16).
+* **The kernel stack has a guard page.** The 64 KiB stack has an unmapped page directly below it
+  ([ADR-0010](../adr/0010-kernel-address-space-layout.md)), so an overflow is a store page fault in the kernel. It
+  ends in `hal_kernel_fault` (case 6 above, which resets `sp` first) instead of corrupting memory silently. That
+  path is checked only by hand today.
 * **The first UART byte.** `plat_plic_init(hartid)` enables the UART interrupt for the boot hart before the first thread starts; a byte
   typed during boot is delivered at the first return to user mode.
 * **A kernel fault is a bug by definition.** There is no recovery. The test build (`make ktest`) turns it into a failing
