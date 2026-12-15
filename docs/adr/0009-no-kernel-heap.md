@@ -30,7 +30,9 @@ Sizes of the static tables are compile-time constants. Running out is an error c
 
 ## Consequences
 
-* `MAX_THREADS = 16` and the frame bitmap (32 KiB, 1 GiB of RAM) are fixed. Raising them is a constant change.
+* `MAX_THREADS = 16` and the frame bitmap are fixed. Raising them is a constant change. (The bitmap was 32 KiB and
+  covered 1 GiB of RAM when this was written. [ADR-0011](0011-untyped-memory-from-region-set.md) proposes a
+  bitmap of 1 KiB for a bounded pool whatever the size of the machine, with the rest of RAM kept as untyped blocks.)
 * In Phase 4 memory for kernel objects should come from untyped memory handed out as capabilities (seL4 style),
   which is the same idea without a general-purpose allocator.
 * Failure paths must be written out. `build_user_space` leaks its frames on error today; that is acceptable only
