@@ -15,10 +15,12 @@ pub mod ffi;
 pub mod frames;
 pub mod layout;
 pub mod meminit;
+pub mod regions;
 pub mod sched;
 pub mod sv39;
 #[cfg(test)]
 mod testutil;
+pub mod untyped;
 
 #[cfg(not(test))]
 use core::panic::PanicInfo;
