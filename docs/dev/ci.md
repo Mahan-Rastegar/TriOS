@@ -30,6 +30,11 @@ Two GitHub Actions workflows live in `.github/workflows/`:
 8. **`make smp-boot`**: boots the normal kernel repeatedly on a 4-hart QEMU machine and requires every boot to
    work, whichever hart the firmware starts it on (see [testing](testing.md)). About one minute. Blocking.
 
+9. **`make mem-scale`**: boots the normal kernel on machines with 128 MiB up to 300 GiB of RAM and on machines
+   with unusual memory maps (several banks, ranges the firmware reserves, RAM beyond what Sv39 reaches), and
+   requires the memory bookkeeping to stay the same size and every ignored byte to be reported (see
+   [testing](testing.md) and [ADR-0011](../adr/0011-untyped-memory-from-region-set.md)). About ten seconds. Blocking.
+
 ## Running the same checks locally
 
 ```sh
@@ -37,6 +42,7 @@ make fmt-check clippy
 make smoke          # builds first
 make ktest          # in-kernel tests
 make smp-boot       # repeated boots on 4 harts, about a minute
+make mem-scale      # 128 MiB to 300 GiB of RAM and odd memory maps, about ten seconds
 TIMEOUT=15 MIN_COUNT=5 scripts/smoke-test.sh   # stricter, longer
 ```
 

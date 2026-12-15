@@ -48,7 +48,7 @@ OBJS = \
 	$(BUILD_DIR)/plat_hardware.o \
 	$(USER_OBJS)
 
-.PHONY: all rust run debug smoke smp-boot ktest ktest-run test fmt-check license-check clippy clean
+.PHONY: all rust run debug smoke smp-boot mem-scale ktest ktest-run test fmt-check license-check clippy clean
 
 all: $(KERNEL_ELF)
 
@@ -109,6 +109,12 @@ smoke: $(KERNEL_ELF)
 # boot to boot, and every boot has to work (see scripts/smp-boot-test.sh).
 smp-boot: $(KERNEL_ELF)
 	QEMU=$(QEMU) KERNEL=$(KERNEL_ELF) scripts/smp-boot-test.sh
+
+# Boot on machines with 128 MiB up to 300 GiB of RAM, and on machines with unusual memory maps
+# (several banks, reserved ranges, RAM out of Sv39's reach): the memory bookkeeping has to stay the
+# same size and nothing may be dropped silently (see scripts/mem-scale-test.sh, ADR-0011).
+mem-scale: $(KERNEL_ELF)
+	QEMU=$(QEMU) KERNEL=$(KERNEL_ELF) scripts/mem-scale-test.sh
 
 # In-kernel tests: user-mode programs check the ABI, fault handling and preemption on
 # real (emulated) hardware; the kernel powers QEMU off with the verdict.

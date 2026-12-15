@@ -58,3 +58,6 @@ jobs:
 
       - name: Repeated boots on several harts under QEMU
         run: make smp-boot
+
+      - name: Boots with 128 MiB to 300 GiB of RAM and odd memory maps under QEMU
+        run: make mem-scale
