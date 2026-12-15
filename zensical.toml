@@ -69,6 +69,7 @@ nav = [
     "devlog/2026-12-10-phase-0.md",
     "devlog/2026-12-11-phase-1.md",
     "devlog/2026-12-12-phase-2.md",
+    "devlog/2026-12-15-hardening.md",
   ] },
   { "Research" = [
     "research/index.md",
