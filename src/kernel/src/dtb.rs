@@ -183,11 +183,21 @@ fn for_each_reg(data: &[u8], addr_cells: u32, size_cells: u32, mut f: impl FnMut
     }
 }
 
-/// Collect the memory map from a device tree: the ranges of all `memory` nodes, the
-/// `/memreserve/` block and the children of `/reserved-memory`.
-///
-/// Fails if the blob is malformed, or if it describes no RAM at all.
-pub fn parse_memory_map(dtb: &[u8]) -> Result<DtbMemory, DtbError> {
+/// The parts of a blob that every reader needs, once the header says they lie inside it.
+struct Sections<'a> {
+    /// The whole blob, as long as the header says it is.
+    blob: &'a [u8],
+    /// The structure block (nodes and properties).
+    structure: &'a [u8],
+    /// The strings block (property names).
+    strings: &'a [u8],
+    /// Offset of the memory reservation block from the start of the blob.
+    rsvmap: usize,
+}
+
+/// Check the header of `dtb` and cut out the blocks the readers walk. Nothing is trusted:
+/// every offset and size is checked against the blob before it is used.
+fn sections(dtb: &[u8]) -> Result<Sections<'_>, DtbError> {
     if dtb.len() < MIN_DTB_SIZE {
         return Err(DtbError::Truncated);
     }
@@ -197,7 +207,7 @@ pub fn parse_memory_map(dtb: &[u8]) -> Result<DtbMemory, DtbError> {
     let total = be32(dtb, 4)? as usize;
     let off_struct = be32(dtb, 8)? as usize;
     let off_strings = be32(dtb, 12)? as usize;
-    let off_rsvmap = be32(dtb, 16)? as usize;
+    let rsvmap = be32(dtb, 16)? as usize;
     let size_strings = be32(dtb, 32)? as usize;
     let size_struct = be32(dtb, 36)? as usize;
     let blob = dtb.get(..total).ok_or(DtbError::Truncated)?;
@@ -217,11 +227,30 @@ pub fn parse_memory_map(dtb: &[u8]) -> Result<DtbMemory, DtbError> {
                     .ok_or(DtbError::Truncated)?,
         )
         .ok_or(DtbError::Truncated)?;
+    Ok(Sections {
+        blob,
+        structure,
+        strings,
+        rsvmap,
+    })
+}
+
+/// Collect the memory map from a device tree: the ranges of all `memory` nodes, the
+/// `/memreserve/` block and the children of `/reserved-memory`.
+///
+/// Fails if the blob is malformed, or if it describes no RAM at all.
+pub fn parse_memory_map(dtb: &[u8]) -> Result<DtbMemory, DtbError> {
+    let Sections {
+        blob,
+        structure,
+        strings,
+        rsvmap,
+    } = sections(dtb)?;
 
     let mut mem = DtbMemory::empty();
 
     // The memory reservation block: (address, size) pairs of 64 bits, ended by (0, 0).
-    let mut at = off_rsvmap;
+    let mut at = rsvmap;
     loop {
         let base = be64(blob, at)?;
         let size = be64(blob, at.checked_add(8).ok_or(DtbError::Truncated)?)?;
@@ -312,6 +341,80 @@ pub fn parse_memory_map(dtb: &[u8]) -> Result<DtbMemory, DtbError> {
     }
 }
 
+/// The kernel command line: the `bootargs` property of the `/chosen` node, without its
+/// terminating NUL. `Ok(None)` if the tree has no such property.
+///
+/// Only a `chosen` node that is a child of the root counts, and the first `bootargs` in it wins.
+pub fn bootargs(dtb: &[u8]) -> Result<Option<&[u8]>, DtbError> {
+    let Sections {
+        structure, strings, ..
+    } = sections(dtb)?;
+    let mut depth = 0usize;
+    let mut in_chosen = false;
+    let mut pos = 0usize;
+    loop {
+        let token = be32(structure, pos)?;
+        pos += 4;
+        match token {
+            FDT_BEGIN_NODE => {
+                let name = cstr(structure, pos)?;
+                pos = align4(pos + name.len() + 1);
+                depth += 1;
+                if depth == 2 {
+                    in_chosen = name == b"chosen";
+                }
+            }
+            FDT_END_NODE => {
+                if depth == 0 {
+                    return Err(DtbError::Malformed);
+                }
+                if depth == 2 {
+                    in_chosen = false;
+                }
+                depth -= 1;
+            }
+            FDT_PROP => {
+                let len = be32(structure, pos)? as usize;
+                let name_off = be32(structure, pos + 4)? as usize;
+                pos += 8;
+                let data = structure
+                    .get(pos..pos.checked_add(len).ok_or(DtbError::Malformed)?)
+                    .ok_or(DtbError::Malformed)?;
+                pos = align4(pos + len);
+                if depth == 2 && in_chosen && cstr(strings, name_off)? == b"bootargs" {
+                    let end = data.iter().position(|&c| c == 0).unwrap_or(data.len());
+                    return Ok(Some(&data[..end]));
+                }
+            }
+            FDT_NOP => {}
+            FDT_END => return Ok(None),
+            _ => return Err(DtbError::Malformed),
+        }
+    }
+}
+
+/// The value of `key=<decimal number>` in a command line of space-separated words.
+///
+/// `None` if the key is absent, has no digits after the `=`, has anything after the digits, or the
+/// number does not fit in 64 bits. The first word with that key decides.
+pub fn bootarg_u64(args: &[u8], key: &[u8]) -> Option<u64> {
+    let word = args
+        .split(|c| c.is_ascii_whitespace())
+        .find(|w| w.len() > key.len() && w.starts_with(key) && w[key.len()] == b'=')?;
+    let digits = &word[key.len() + 1..];
+    if digits.is_empty() {
+        return None;
+    }
+    let mut value = 0u64;
+    for &d in digits {
+        if !d.is_ascii_digit() {
+            return None;
+        }
+        value = value.checked_mul(10)?.checked_add(u64::from(d - b'0'))?;
+    }
+    Some(value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,6 +423,8 @@ mod tests {
     // Produced by `qemu-system-riscv64 -machine virt,dumpdtb=... -m <size>` (QEMU 8.2.2).
     const DTB_128M: &[u8] = include_bytes!("../tests/fixtures/virt-128m.dtb");
     const DTB_512M: &[u8] = include_bytes!("../tests/fixtures/virt-512m.dtb");
+    // The same machine started with `-kernel <elf> -append "kfault=3 console=ttyS0"`.
+    const DTB_BOOTARGS: &[u8] = include_bytes!("../tests/fixtures/virt-128m-bootargs.dtb");
 
     const MIB: u64 = 1 << 20;
     const GIB: u64 = 1 << 30;
@@ -589,5 +694,129 @@ mod tests {
         padded.extend_from_slice(&[0xaa; 1000]);
         let m = parse_memory_map(&padded).unwrap();
         assert_eq!(m.ram(), [region(0x8000_0000, 128 * MIB)]);
+    }
+
+    // ---- the command line ----
+
+    /// A tree with `/chosen` holding the given properties, plus one RAM bank.
+    fn tree_with_chosen(props: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut b = FdtBuilder::new();
+        b.begin("");
+        b.prop_u32("#address-cells", 2);
+        b.prop_u32("#size-cells", 2);
+        b.begin("chosen");
+        for &(name, data) in props {
+            b.prop(name, data);
+        }
+        b.end();
+        b.begin("memory@80000000");
+        b.prop("device_type", b"memory\0");
+        b.prop_reg("reg", 2, 2, &[(0x8000_0000, 128 * MIB)]);
+        b.end();
+        b.end();
+        b.finish()
+    }
+
+    #[test]
+    fn qemu_puts_the_command_line_in_chosen() {
+        let args = bootargs(DTB_BOOTARGS).unwrap().unwrap();
+        assert_eq!(args, b"kfault=3 console=ttyS0");
+        assert_eq!(bootarg_u64(args, b"kfault"), Some(3));
+        // The same tree still gives its memory.
+        let m = parse_memory_map(DTB_BOOTARGS).unwrap();
+        assert_eq!(m.ram(), [region(0x8000_0000, 128 * MIB)]);
+    }
+
+    #[test]
+    fn a_tree_made_without_a_command_line_has_none() {
+        assert_eq!(bootargs(DTB_128M), Ok(None));
+        assert_eq!(bootargs(DTB_512M), Ok(None));
+    }
+
+    #[test]
+    fn the_command_line_ends_at_its_nul_and_may_be_empty() {
+        let t = tree_with_chosen(&[("bootargs", b"a=1 b=2\0junk after the nul\0")]);
+        assert_eq!(bootargs(&t), Ok(Some(&b"a=1 b=2"[..])));
+        let t = tree_with_chosen(&[("bootargs", b"\0")]);
+        assert_eq!(bootargs(&t), Ok(Some(&b""[..])));
+        // A property that lacks the terminator is taken whole rather than refused.
+        let t = tree_with_chosen(&[("bootargs", b"x=7")]);
+        assert_eq!(bootargs(&t), Ok(Some(&b"x=7"[..])));
+    }
+
+    #[test]
+    fn only_bootargs_of_the_chosen_child_of_the_root_counts() {
+        // Other properties of /chosen come first and are skipped.
+        let t = tree_with_chosen(&[("stdout-path", b"/uart\0"), ("bootargs", b"k=1\0")]);
+        assert_eq!(bootargs(&t), Ok(Some(&b"k=1"[..])));
+
+        // `chosen` one level too deep, and `bootargs` in another node: both ignored.
+        let mut b = FdtBuilder::new();
+        b.begin("");
+        b.begin("soc");
+        b.begin("chosen");
+        b.prop("bootargs", b"deep=1\0");
+        b.end();
+        b.end();
+        b.begin("cpus");
+        b.prop("bootargs", b"wrong=1\0");
+        b.end();
+        b.begin("chosen-not");
+        b.prop("bootargs", b"neither=1\0");
+        b.end();
+        b.end();
+        assert_eq!(bootargs(&b.finish()), Ok(None));
+
+        // The first `bootargs` wins.
+        let t = tree_with_chosen(&[("bootargs", b"first=1\0"), ("bootargs", b"second=2\0")]);
+        assert_eq!(bootargs(&t), Ok(Some(&b"first=1"[..])));
+    }
+
+    #[test]
+    fn the_command_line_reader_survives_truncation_and_corruption() {
+        for tree in [
+            DTB_BOOTARGS.to_vec(),
+            tree_with_chosen(&[("bootargs", b"k=1\0")]),
+        ] {
+            for len in 0..tree.len() {
+                assert!(bootargs(&tree[..len]).is_err(), "len {len}");
+            }
+            for i in 0..tree.len() {
+                for flip in [0x01u8, 0x80, 0xff] {
+                    let mut d = tree.clone();
+                    d[i] ^= flip;
+                    let _ = bootargs(&d); // may be Ok or Err; must not panic
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_number_is_found_among_the_words_of_a_command_line() {
+        let find = |args: &[u8]| bootarg_u64(args, b"kfault");
+        assert_eq!(find(b"kfault=13"), Some(13));
+        assert_eq!(find(b"console=ttyS0 kfault=7 quiet"), Some(7));
+        assert_eq!(find(b"quiet\tkfault=0042\nroot=/dev/x"), Some(42));
+        assert_eq!(find(b"kfault=18446744073709551615"), Some(u64::MAX));
+        // The first word with the key decides, even if it is bad.
+        assert_eq!(find(b"kfault=2 kfault=3"), Some(2));
+        assert_eq!(find(b"kfault=x kfault=3"), None);
+    }
+
+    #[test]
+    fn a_number_is_not_found_in_the_wrong_word_or_a_bad_value() {
+        let find = |args: &[u8]| bootarg_u64(args, b"kfault");
+        assert_eq!(find(b""), None);
+        assert_eq!(find(b"kfault"), None); // no `=`
+        assert_eq!(find(b"kfault="), None); // no digits
+        assert_eq!(find(b"kfault=3x"), None); // trailing junk
+        assert_eq!(find(b"kfault=-3"), None);
+        assert_eq!(find(b"kfault=0x10"), None); // decimal only
+        assert_eq!(find(b"kfault=18446744073709551616"), None); // 2^64 does not fit
+        assert_eq!(find(b"kfault=99999999999999999999999"), None);
+        assert_eq!(find(b"kfaults=3"), None); // longer key
+        assert_eq!(find(b"xkfault=3"), None); // longer key
+        assert_eq!(find(b"kfaul=3"), None); // shorter key
+        assert_eq!(find(b"a=kfault=3"), None); // not at the start of a word
     }
 }
