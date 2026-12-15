@@ -1,17 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Physical frame allocator.
+//! Physical frame allocator for the kernel's own needs: page tables and the address spaces
+//! built at boot.
 //!
 //! A bitmap over 4 KiB frames with statically sized storage (no heap, see ADR-0009).
-//! One bit per frame: 1 = used, 0 = free. Every frame is in exactly one state, which
-//! is what `invariant_holds` states and the tests check.
+//! One bit per frame: **1 = free**, 0 = used. Every frame is in exactly one state, which is
+//! what `invariant_holds` states and the tests check. With this polarity the state "manages
+//! nothing" is all zeros, so the static lives in `.bss` and costs nothing in the image.
+//!
+//! The allocator manages one *pool*: a bounded slice of RAM picked at boot (`meminit`). It does
+//! not manage all of RAM. The rest is recorded as untyped blocks (`untyped`), whose size in
+//! memory does not depend on how much RAM there is (ADR-0011). That is why the bitmap can stay
+//! small however big the machine is. A pool that does not fit is refused (`TooLarge`), never
+//! silently cut.
 //!
 //! Addresses handled here are **physical addresses** (plain `u64`).
 
 pub const PAGE_SIZE: u64 = 4096;
 
-/// Largest amount of RAM the allocator can manage: 1 GiB (2^18 frames). The bitmap costs
-/// `MAX_FRAMES / 8` = 32 KiB of static memory; raise the constant for machines with more RAM.
-pub const MAX_FRAMES: usize = 1 << 18;
+/// Most frames the pool can hold: 8192 frames, 32 MiB. The bitmap costs `MAX_FRAMES / 8` =
+/// 1 KiB of static memory. The boot code picks at most `meminit::POOL_MAX` (16 MiB) plus up to
+/// 2 MiB of alignment padding, which is checked at compile time to fit.
+pub const MAX_FRAMES: usize = 1 << 13;
 const WORDS: usize = MAX_FRAMES / 64;
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -22,6 +31,8 @@ pub enum FrameError {
     OutOfRange,
     /// The frame is not currently allocated (double free).
     NotAllocated,
+    /// The pool has more than `MAX_FRAMES` frames.
+    TooLarge,
 }
 
 /// Anything that can hand out physical frames (used by the page-table code).
@@ -39,37 +50,50 @@ pub struct FrameAllocator {
     free: usize,
     /// Word of the bitmap where the next search starts.
     hint: usize,
+    /// Bit set = frame free. Bits at and beyond `nframes` are always clear.
     bitmap: [u64; WORDS],
 }
 
 impl FrameAllocator {
-    /// An allocator that manages nothing (every frame "used"). Call `init` before use.
+    /// An allocator that manages nothing. Call `init` before use. All fields are zero.
     pub const fn new() -> Self {
         Self {
             base: 0,
             nframes: 0,
             free: 0,
             hint: 0,
-            bitmap: [u64::MAX; WORDS],
+            bitmap: [0; WORDS],
         }
     }
 
     /// Manage the physical range `[base, base + size)`: every whole frame in it becomes free.
     ///
-    /// `base` must be page aligned. Ranges larger than `MAX_FRAMES` frames are truncated.
+    /// `base` must be page aligned. A range of more than `MAX_FRAMES` frames, or one that runs
+    /// past the end of the address space, is an error and leaves the allocator unchanged.
     pub fn init(&mut self, base: u64, size: u64) -> Result<(), FrameError> {
         if base & (PAGE_SIZE - 1) != 0 {
             return Err(FrameError::NotAligned);
         }
-        let nframes = core::cmp::min((size / PAGE_SIZE) as usize, MAX_FRAMES);
+        let nframes = size / PAGE_SIZE;
+        if nframes > MAX_FRAMES as u64 {
+            return Err(FrameError::TooLarge);
+        }
+        if base.checked_add(nframes * PAGE_SIZE).is_none() {
+            return Err(FrameError::OutOfRange);
+        }
+        let nframes = nframes as usize;
         self.base = base;
         self.nframes = nframes;
         self.free = nframes;
         self.hint = 0;
-        // Frames beyond the managed range stay marked used so they are never handed out.
-        self.bitmap = [u64::MAX; WORDS];
-        for frame in 0..nframes {
-            self.clear(frame);
+        self.bitmap = [0; WORDS];
+        let whole = nframes / 64;
+        for word in &mut self.bitmap[..whole] {
+            *word = u64::MAX;
+        }
+        let rest = nframes % 64;
+        if rest != 0 {
+            self.bitmap[whole] = (1u64 << rest) - 1;
         }
         Ok(())
     }
@@ -82,10 +106,10 @@ impl FrameAllocator {
         }
         let first = start.saturating_sub(self.base) / PAGE_SIZE;
         let last = (end.saturating_sub(self.base)).div_ceil(PAGE_SIZE);
-        let last = core::cmp::min(last as usize, self.nframes);
+        let last = core::cmp::min(last, self.nframes as u64) as usize;
         for frame in (first as usize)..last {
-            if !self.is_set(frame) {
-                self.set(frame);
+            if self.is_free_frame(frame) {
+                self.mark_used(frame);
                 self.free -= 1;
             }
         }
@@ -100,11 +124,11 @@ impl FrameAllocator {
         for step in 0..words {
             let w = (self.hint + step) % words;
             let word = self.bitmap[w];
-            if word != u64::MAX {
-                let bit = (!word).trailing_zeros() as usize;
+            if word != 0 {
+                let bit = word.trailing_zeros() as usize;
                 let frame = w * 64 + bit;
-                // Bits past `nframes` are always set, so a zero bit is a real frame.
-                self.set(frame);
+                // Bits at and past `nframes` are always clear, so a set bit is a real frame.
+                self.mark_used(frame);
                 self.free -= 1;
                 self.hint = w;
                 return Some(self.base + frame as u64 * PAGE_SIZE);
@@ -116,10 +140,10 @@ impl FrameAllocator {
     /// Return a frame to the allocator.
     pub fn free(&mut self, pa: u64) -> Result<(), FrameError> {
         let frame = self.frame_index(pa)?;
-        if !self.is_set(frame) {
+        if self.is_free_frame(frame) {
             return Err(FrameError::NotAllocated);
         }
-        self.clear(frame);
+        self.mark_free(frame);
         self.free += 1;
         self.hint = frame / 64;
         Ok(())
@@ -127,7 +151,7 @@ impl FrameAllocator {
 
     pub fn is_allocated(&self, pa: u64) -> bool {
         match self.frame_index(pa) {
-            Ok(frame) => self.is_set(frame),
+            Ok(frame) => !self.is_free_frame(frame),
             Err(_) => false,
         }
     }
@@ -145,14 +169,14 @@ impl FrameAllocator {
         (self.base, self.base + self.nframes as u64 * PAGE_SIZE)
     }
 
-    /// The allocator invariant, checked by tests.
+    /// The allocator invariant, checked by tests and by the in-kernel test build.
     ///
-    /// 1. `free` equals the number of clear bits among the managed frames.
-    /// 2. Every bit beyond the managed frames is set, so such frames are never allocated.
+    /// 1. `free` equals the number of set bits.
+    /// 2. Every bit beyond the managed frames is clear, so such frames are never allocated.
     pub fn invariant_holds(&self) -> bool {
-        let clear = (0..self.nframes).filter(|&f| !self.is_set(f)).count();
-        let tail_all_set = (self.nframes..MAX_FRAMES).all(|f| self.is_set(f));
-        self.free == clear && tail_all_set
+        let set: usize = self.bitmap.iter().map(|w| w.count_ones() as usize).sum();
+        let tail_clear = (self.nframes..MAX_FRAMES).all(|f| !self.is_free_frame(f));
+        self.nframes <= MAX_FRAMES && self.free == set && tail_clear
     }
 
     fn frame_index(&self, pa: u64) -> Result<usize, FrameError> {
@@ -169,15 +193,15 @@ impl FrameAllocator {
         Ok(frame)
     }
 
-    fn is_set(&self, frame: usize) -> bool {
+    fn is_free_frame(&self, frame: usize) -> bool {
         self.bitmap[frame / 64] & (1 << (frame % 64)) != 0
     }
 
-    fn set(&mut self, frame: usize) {
+    fn mark_free(&mut self, frame: usize) {
         self.bitmap[frame / 64] |= 1 << (frame % 64);
     }
 
-    fn clear(&mut self, frame: usize) {
+    fn mark_used(&mut self, frame: usize) {
         self.bitmap[frame / 64] &= !(1 << (frame % 64));
     }
 }
@@ -197,6 +221,7 @@ impl FrameSource for FrameAllocator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::XorShift;
     use std::collections::HashSet;
 
     const BASE: u64 = 0x8000_0000;
@@ -208,10 +233,14 @@ mod tests {
     }
 
     #[test]
-    fn a_new_allocator_has_nothing_to_give() {
+    fn a_new_allocator_has_nothing_to_give_and_is_all_zeros() {
         let mut a = FrameAllocator::new();
         assert_eq!(a.alloc(), None);
         assert_eq!(a.total_frames(), 0);
+        assert!(a.invariant_holds());
+        // All zeros means a zero-initialised static (`.bss`) is a valid empty allocator.
+        assert!(a.bitmap.iter().all(|&w| w == 0));
+        assert_eq!((a.base, a.nframes, a.free, a.hint), (0, 0, 0, 0));
     }
 
     #[test]
@@ -232,11 +261,71 @@ mod tests {
     }
 
     #[test]
-    fn init_truncates_to_the_maximum() {
+    fn init_with_nothing_manages_nothing() {
         let mut a = Box::new(FrameAllocator::new());
-        a.init(BASE, (MAX_FRAMES as u64 + 5) * PAGE_SIZE).unwrap();
-        assert_eq!(a.total_frames(), MAX_FRAMES);
+        a.init(BASE, 0).unwrap();
+        assert_eq!(a.alloc(), None);
+        a.init(BASE, PAGE_SIZE - 1).unwrap();
+        assert_eq!(a.total_frames(), 0);
         assert!(a.invariant_holds());
+    }
+
+    #[test]
+    fn init_takes_the_largest_pool_and_refuses_a_bigger_one_without_changing_anything() {
+        let mut a = Box::new(FrameAllocator::new());
+        a.init(BASE, MAX_FRAMES as u64 * PAGE_SIZE).unwrap();
+        assert_eq!(a.total_frames(), MAX_FRAMES);
+        assert_eq!(a.free_count(), MAX_FRAMES);
+        assert!(a.invariant_holds());
+        let first = a.alloc().unwrap();
+
+        // One frame too many is an error, not a silent cut, and the pool is untouched.
+        let too_big = (MAX_FRAMES as u64 + 1) * PAGE_SIZE;
+        assert_eq!(a.init(BASE, too_big), Err(FrameError::TooLarge));
+        assert_eq!(a.init(BASE, u64::MAX), Err(FrameError::TooLarge));
+        assert_eq!(a.total_frames(), MAX_FRAMES);
+        assert_eq!(a.free_count(), MAX_FRAMES - 1);
+        assert!(a.is_allocated(first));
+        assert!(a.invariant_holds());
+    }
+
+    #[test]
+    fn init_refuses_a_range_that_wraps_the_address_space() {
+        let mut a = Box::new(FrameAllocator::new());
+        let top = 0u64.wrapping_sub(PAGE_SIZE); // last page of the address space
+        assert_eq!(a.init(top, 2 * PAGE_SIZE), Err(FrameError::OutOfRange));
+        // The end of the last page is 2^64, which `range()` could not return: refused too.
+        assert_eq!(a.init(top, PAGE_SIZE), Err(FrameError::OutOfRange));
+        assert_eq!(a.total_frames(), 0);
+        // The page before it is fine.
+        a.init(top - PAGE_SIZE, PAGE_SIZE).unwrap();
+        assert_eq!(a.alloc(), Some(top - PAGE_SIZE));
+        assert_eq!(a.range(), (top - PAGE_SIZE, top));
+    }
+
+    #[test]
+    fn pools_around_a_word_boundary_work() {
+        for frames in [
+            1usize,
+            63,
+            64,
+            65,
+            127,
+            128,
+            129,
+            MAX_FRAMES - 1,
+            MAX_FRAMES,
+        ] {
+            let mut a = allocator(frames);
+            assert!(a.invariant_holds(), "{frames} frames");
+            let mut seen = HashSet::new();
+            while let Some(pa) = a.alloc() {
+                assert!(seen.insert(pa), "{frames} frames: {pa:#x} twice");
+            }
+            assert_eq!(seen.len(), frames);
+            assert_eq!(a.alloc(), None);
+            assert!(a.invariant_holds(), "{frames} frames");
+        }
     }
 
     #[test]
@@ -300,15 +389,12 @@ mod tests {
         assert_eq!(a.free_count(), 8);
     }
 
-    /// Small deterministic generator so the randomized test is reproducible.
-    struct XorShift(u64);
-    impl XorShift {
-        fn next(&mut self) -> u64 {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            self.0
-        }
+    #[test]
+    fn reserve_with_huge_bounds_does_not_overflow() {
+        let mut a = allocator(8);
+        a.reserve(0, u64::MAX);
+        assert_eq!(a.free_count(), 0);
+        assert!(a.invariant_holds());
     }
 
     #[test]

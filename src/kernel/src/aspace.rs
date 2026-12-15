@@ -109,15 +109,13 @@ pub fn build_user_space<M: PhysMem, F: FrameSource>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dtb::MemRegion;
     use crate::frames::FrameAllocator;
     use crate::layout::{build_kernel_map, ImageLayout};
+    use crate::regions::Range;
     use crate::testutil::SimMem;
 
-    const RAM: MemRegion = MemRegion {
-        base: 0x8000_0000,
-        size: 16 << 20,
-    };
+    /// End of a 16 MiB RAM that starts at 0x8000_0000.
+    const RAM_END: u64 = 0x8100_0000;
 
     fn image() -> ImageLayout {
         ImageLayout {
@@ -140,9 +138,13 @@ mod tests {
     fn kernel() -> (SimMem, Box<FrameAllocator>, u64) {
         let mut mem = SimMem::default();
         let mut fa = Box::new(FrameAllocator::new());
-        fa.init(RAM.base, RAM.size).unwrap();
-        fa.reserve(RAM.base, image().image_end);
-        let root = build_kernel_map(&mut mem, &mut *fa, &image(), RAM, &[]).unwrap();
+        // The usable RAM is everything above the image; here it is all the frame pool.
+        let usable = [Range {
+            start: image().image_end,
+            end: RAM_END,
+        }];
+        fa.init(usable[0].start, usable[0].len()).unwrap();
+        let root = build_kernel_map(&mut mem, &mut *fa, &image(), &usable, &[]).unwrap();
         (mem, fa, root)
     }
 

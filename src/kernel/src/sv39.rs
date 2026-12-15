@@ -28,6 +28,11 @@ const PPN_MASK: u64 = (1 << 44) - 1;
 /// `satp` mode field for Sv39.
 pub const SATP_MODE_SV39: u64 = 8 << 60;
 
+/// First physical address the kernel cannot identity-map: 2^38 (256 GiB). Sv39 virtual
+/// addresses have 39 bits and only `0..2^38` is in the lower canonical half. The kernel runs
+/// with virtual == physical, so memory at or above this address is out of its reach.
+pub const IDENTITY_LIMIT: u64 = 1 << 38;
+
 /// Access rights of a mapping.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct Perm {
@@ -119,6 +124,11 @@ pub enum MapError {
     OutOfMemory,
     /// Nothing is mapped at the address (unmap).
     NotMapped,
+    /// A region handed to the kernel map is empty, runs past the end of the address space, or
+    /// reaches beyond what Sv39 can identity-map (`IDENTITY_LIMIT`).
+    BadRegion,
+    /// Two regions of the kernel map overlap, or one lies in the user window.
+    Overlap,
 }
 
 /// Physical memory access used by the page-table walker.

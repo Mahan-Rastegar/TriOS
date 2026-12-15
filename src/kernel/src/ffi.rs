@@ -4,19 +4,21 @@
 
 use crate::aspace::{self, USER_BASE, USER_STACK_TOP};
 use crate::console;
-use crate::dtb::MemRegion;
-use crate::frames::FrameAllocator;
+use crate::dtb::{self, DtbError, DtbMemory, MAX_RAM_RANGES, MAX_RESERVED_RANGES};
+use crate::frames::{FrameAllocator, PAGE_SIZE};
 use crate::layout::{self, ImageLayout, MmioRegion};
-use crate::meminit::{self, FallbackReason, Source};
+use crate::meminit::{self, FallbackReason, MemoryPlan, Source, FALLBACK_REGION};
+use crate::regions::Range;
 use crate::sched::{
     exception_name, Event, HalAction, KernelState, ThreadInit, TrapFrame, MAX_THREADS, NO_THREAD,
 };
 use crate::sv39::{self, PhysMem};
 
 static mut KERNEL: KernelState = KernelState::new();
+/// The kernel's frame pool (page tables, boot-time address spaces): see `meminit`.
 static mut FRAMES: FrameAllocator = FrameAllocator::new();
-/// RAM as found by `rust_mem_init`.
-static mut RAM: MemRegion = MemRegion { base: 0, size: 0 };
+/// What every page of RAM is for, as worked out by `rust_mem_init`. All zeros until then.
+static mut PLAN: MemoryPlan = MemoryPlan::new();
 /// Root page table of the kernel's own address space (0 until `rust_paging_init`).
 static mut KERNEL_ROOT: u64 = 0;
 /// Kernel image section boundaries, saved by `rust_paging_init`.
@@ -70,65 +72,188 @@ unsafe fn frames() -> &'static mut FrameAllocator {
     &mut *core::ptr::addr_of_mut!(FRAMES)
 }
 
-/// Turn the firmware's DTB pointer into a byte slice, or `None` if it is null or has no
-/// valid header. The size comes from the header and is capped.
+/// Turn the firmware's DTB pointer into a byte slice: `Ok(None)` if it is null, an error if it
+/// is misaligned or its header is not a device tree header. The size comes from the header and
+/// is capped.
 ///
 /// # Safety
 ///
 /// If non-null, `dtb` must point to readable memory holding at least the 8-byte DTB header,
 /// and as many bytes as the header's `totalsize` says (capped at `MAX_DTB_SIZE`).
-unsafe fn dtb_slice(dtb: u64) -> Option<&'static [u8]> {
-    if dtb == 0 || dtb & 3 != 0 {
-        return None;
+unsafe fn dtb_slice(dtb: u64) -> Result<Option<&'static [u8]>, DtbError> {
+    if dtb == 0 {
+        return Ok(None);
     }
-    let head = core::slice::from_raw_parts(dtb as *const u8, 8);
-    let magic = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
-    let size = u32::from_be_bytes([head[4], head[5], head[6], head[7]]) as usize;
-    if magic != 0xd00d_feed || !(40..=MAX_DTB_SIZE).contains(&size) {
-        return None;
+    if dtb & 3 != 0 {
+        return Err(DtbError::Misaligned);
     }
-    Some(core::slice::from_raw_parts(dtb as *const u8, size))
+    let head = &*(dtb as *const [u8; 8]);
+    let size = dtb::header_size(head, MAX_DTB_SIZE)?;
+    Ok(Some(core::slice::from_raw_parts(dtb as *const u8, size)))
 }
 
-/// Read the memory map from the device tree, initialise the frame allocator and report.
+/// Say what had to be guessed or ignored. Silence here would hide a wrong memory map.
+fn report_source(source: Source) {
+    let fallback = || {
+        kprintln!(
+            "assuming {} MiB of RAM at {:#x}",
+            FALLBACK_REGION.size >> 20,
+            FALLBACK_REGION.base
+        );
+    };
+    match source {
+        Source::Dtb => {}
+        Source::Fallback(FallbackReason::NoDtb) => {
+            kprint!("[kernel] warning: no device tree, ");
+            fallback();
+        }
+        Source::Fallback(FallbackReason::BadDtb(e)) => {
+            kprint!("[kernel] warning: bad device tree ({:?}), ", e);
+            fallback();
+        }
+    }
+}
+
+/// Print the plan: each RAM bank, the usable total, the pool, the untyped blocks, and a warning
+/// for everything that was ignored.
+fn report_plan(map: &DtbMemory, plan: &MemoryPlan, kernel: Range) {
+    for bank in plan.banks.ranges() {
+        if bank.start <= kernel.start && kernel.end <= bank.end {
+            kprintln!(
+                "[kernel] memory: RAM {:#x}..{:#x} ({} MiB), kernel {:#x}..{:#x}",
+                bank.start,
+                bank.end,
+                bank.len() >> 20,
+                kernel.start,
+                kernel.end
+            );
+        } else {
+            kprintln!(
+                "[kernel] memory: RAM {:#x}..{:#x} ({} MiB)",
+                bank.start,
+                bank.end,
+                bank.len() >> 20
+            );
+        }
+    }
+    for r in map.reserved() {
+        kprintln!(
+            "[kernel] memory: reserved by the device tree {:#x}..{:#x}",
+            r.base,
+            r.base.saturating_add(r.size)
+        );
+    }
+    kprintln!(
+        "[kernel] memory: {} MiB usable in {} range(s), pool {:#x}..{:#x} ({} KiB)",
+        plan.usable.total() >> 20,
+        plan.usable.ranges().len(),
+        plan.pool.start,
+        plan.pool.end,
+        plan.pool.len() >> 10
+    );
+    let blocks = plan.untyped.blocks();
+    kprintln!(
+        "[kernel] untyped: {} blocks, {} MiB (largest 2^{} bytes)",
+        blocks.len(),
+        plan.untyped.total() >> 20,
+        blocks.iter().map(|b| b.bits).max().unwrap_or(0)
+    );
+
+    let d = &plan.diag;
+    if d.ram_ranges_ignored > 0 {
+        kprintln!(
+            "[kernel] warning: {} RAM range(s) in the device tree beyond the first {} are ignored",
+            d.ram_ranges_ignored,
+            MAX_RAM_RANGES
+        );
+    }
+    if d.reserved_ranges_ignored > 0 {
+        kprintln!(
+            "[kernel] warning: {} reserved range(s) in the device tree beyond the first {} are \
+             ignored; memory they cover may be in use",
+            d.reserved_ranges_ignored,
+            MAX_RESERVED_RANGES
+        );
+    }
+    if d.ram_entries_invalid > 0 {
+        kprintln!(
+            "[kernel] warning: {} RAM entr(ies) in the device tree are unusable",
+            d.ram_entries_invalid
+        );
+    }
+    if d.reserved_entries_wrapping > 0 {
+        kprintln!(
+            "[kernel] warning: {} reserved entr(ies) run past the end of the address space; \
+             everything above them is treated as reserved",
+            d.reserved_entries_wrapping
+        );
+    }
+    if d.above_identity_bytes > 0 {
+        kprintln!(
+            "[kernel] warning: {} MiB of RAM at or above {:#x} cannot be identity-mapped and is not used",
+            d.above_identity_bytes >> 20,
+            sv39::IDENTITY_LIMIT
+        );
+    }
+    if d.in_user_window_bytes > 0 {
+        kprintln!(
+            "[kernel] warning: {} MiB of RAM inside the user window {:#x}..{:#x} is not used",
+            d.in_user_window_bytes >> 20,
+            aspace::USER_BASE,
+            aspace::USER_LIMIT
+        );
+    }
+    if plan.untyped.dropped_bytes() > 0 {
+        kprintln!(
+            "[kernel] warning: {} KiB of free memory did not fit the untyped table and is not used",
+            plan.untyped.dropped_bytes() >> 10
+        );
+    }
+}
+
+/// Read the memory map from the device tree, work out what each page of RAM is for, set up the
+/// frame pool and report. See `meminit` and ADR-0011.
+///
+/// Stops the boot (panics) if the kernel is not inside RAM it can address, if there is no room
+/// for the pool, or if the plan fails its own check.
 ///
 /// # Safety
 ///
 /// `dtb` is the pointer OpenSBI passed (or 0); see `dtb_slice`. Must be called once, before
-/// `rust_kernel_init`, with the real kernel image bounds from the linker script.
+/// `rust_paging_init` and `rust_kernel_init`, with the real kernel image bounds from the
+/// linker script.
 #[no_mangle]
 pub unsafe extern "C" fn rust_mem_init(dtb: u64, kernel_start: u64, kernel_end: u64) {
     let blob = dtb_slice(dtb);
-    let (region, source) = meminit::choose_region(blob);
-    match source {
-        Source::Dtb => {}
-        Source::Fallback(FallbackReason::NoDtb) => {
-            kprintln!("[kernel] warning: no device tree, assuming default RAM");
-        }
-        Source::Fallback(FallbackReason::BadDtb(e)) => {
-            kprintln!(
-                "[kernel] warning: bad device tree ({:?}), assuming default RAM",
-                e
-            );
-        }
+    let (map, source) = meminit::memory_map(blob);
+    report_source(source);
+    let dtb_range = match blob {
+        Ok(Some(b)) => Some(Range {
+            start: dtb,
+            end: dtb.saturating_add(b.len() as u64),
+        }),
+        _ => None,
+    };
+    let kernel = Range {
+        start: kernel_start,
+        end: kernel_end,
+    };
+    let plan = &mut *core::ptr::addr_of_mut!(PLAN);
+    if let Err(e) = meminit::plan(&map, kernel, dtb_range, plan) {
+        panic!("memory plan failed: {:?}", e);
     }
-    RAM = region;
-    let dtb_range = blob.map(|b| (dtb, dtb + b.len() as u64));
-    if meminit::setup_frames(frames(), region, kernel_end, dtb_range).is_err() {
-        panic!("frame allocator setup failed");
+    if let Err(why) = meminit::verify(plan, &map, kernel, dtb_range) {
+        panic!("memory plan check failed: {}", why);
     }
+    if let Err(e) = frames().init(plan.pool.start, plan.pool.len()) {
+        panic!("frame pool setup failed: {:?}", e);
+    }
+    report_plan(&map, plan, kernel);
     kprintln!(
-        "[kernel] memory: RAM {:#x}..{:#x} ({} MiB), kernel {:#x}..{:#x}",
-        region.base,
-        region.base + region.size,
-        region.size >> 20,
-        kernel_start,
-        kernel_end
-    );
-    kprintln!(
-        "[kernel] frames: {} free of {} (4 KiB each)",
+        "[kernel] frames: {} free of {} ({} KiB each)",
         frames().free_count(),
-        frames().total_frames()
+        frames().total_frames(),
+        PAGE_SIZE >> 10
     );
 }
 
@@ -350,8 +475,18 @@ pub unsafe extern "C" fn rust_paging_init(
     } else {
         core::slice::from_raw_parts(mmio, mmio_count as usize)
     };
-    let ram = *core::ptr::addr_of!(RAM);
-    match layout::build_kernel_map(&mut IdentityMem, frames(), &*image, ram, mmio) {
+    let plan = &*core::ptr::addr_of!(PLAN);
+    if plan.usable.is_empty() {
+        kprintln!("[kernel] paging: no memory plan (rust_mem_init has not run)");
+        return 0;
+    }
+    match layout::build_kernel_map(
+        &mut IdentityMem,
+        frames(),
+        &*image,
+        plan.usable.ranges(),
+        mmio,
+    ) {
         Ok(root) => {
             KERNEL_ROOT = root;
             IMAGE = *image;
