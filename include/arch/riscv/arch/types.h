@@ -34,7 +34,6 @@ uint64_t rust_ktest_fault_case(uint64_t dtb);
  * src/kernel/src/layout.rs. */
 typedef struct {
     uint64_t text_start, text_end;
-    uint64_t user_text_start, user_text_end;
     uint64_t rodata_start, rodata_end;
     uint64_t data_start, data_end;
     uint64_t stack_guard_start, stack_guard_end;
@@ -50,7 +49,17 @@ typedef struct {
 /* Build the kernel page table; returns the satp value to activate it, or 0 on failure. */
 uint64_t rust_paging_init(const ImageLayout *image, const MmioRegion *mmio, uint32_t mmio_count);
 uint64_t rust_get_thread_satp(uint32_t thread_idx);
-uint32_t rust_kernel_init(const uint64_t *entries, uint32_t count);
+/* A user program (an ELF file) embedded in the kernel's read-only data. */
+typedef struct {
+    uint64_t start, end;   /* [start, end) */
+} UserImage;
+/* One thread to create: which image to load, and where to start (0 = the ELF entry point). */
+typedef struct {
+    uint32_t image, reserved;
+    uint64_t entry;
+} ThreadSpec;
+uint32_t rust_kernel_init(const UserImage *images, uint32_t nimages,
+                          const ThreadSpec *specs, uint32_t nspecs);
 /*
  * irq and irq_data describe a claimed external interrupt (0 if none): the HAL claims
  * the interrupt and, for the UART, reads the received byte (UINT64_MAX if none).

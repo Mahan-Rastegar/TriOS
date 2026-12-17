@@ -7,16 +7,16 @@ ENTRY(_start)
  * 4 KiB boundary, and the symbols below say where (see docs/kernel/memory.md):
  *
  *   _text_start.._text_end              kernel code            R X
- *   _user_text_start.._user_text_end    user programs (temp)   R X, user-accessible
- *   _rodata_start.._rodata_end          read-only data         R
+ *   _rodata_start.._rodata_end          read-only data         R   (includes the embedded user
+ *                                       programs, .rodata.user_images)
  *   _data_start.._data_end              .data and .bss         R W
  *   _stack_guard_start.._stack_guard_end  never mapped: a stack overflow faults here
  *   _kernel_stack_bottom.._kernel_stack_top  64 KiB kernel stack  R W
  *
  * The Makefile links with --gc-sections, so input sections that nothing refers to are dropped.
- * KEEP marks the two that are used without being referred to by name: the boot code (the
- * entry point must stay first) and the user programs (they are copied wholesale into every
- * thread's address space, so the whole output section has to stay as written).
+ * KEEP marks the one that is used without being referred to by name: the boot code (the
+ * entry point must stay first). The user programs are ELF files in .rodata.user_images; the
+ * boot code refers to them by symbol, so they stay.
  */
 SECTIONS {
     . = 0x80200000;
@@ -28,13 +28,6 @@ SECTIONS {
         *(.text .text.*)
         . = ALIGN(4096);
         _text_end = .;
-    }
-
-    .user.text : ALIGN(4096) {
-        _user_text_start = .;
-        KEEP(*(.user.text))
-        . = ALIGN(4096);
-        _user_text_end = .;
     }
 
     .rodata : ALIGN(4096) {

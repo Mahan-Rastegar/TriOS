@@ -7,8 +7,7 @@
 //! |--------------------------------|--------------------------------|
 //! | firmware (RAM start..image)    | **unmapped**                   |
 //! | kernel text                    | R X (kernel only)              |
-//! | user text (templates, see below)| R (kernel only; copied per thread) |
-//! | read-only data                 | R                              |
+//! | read-only data (incl. the embedded user programs) | R             |
 //! | data + bss                     | R W                            |
 //! | stack guard page               | **unmapped**                   |
 //! | kernel stack                   | R W                            |
@@ -44,8 +43,6 @@ pub struct MmioRegion {
 pub struct ImageLayout {
     pub text_start: u64,
     pub text_end: u64,
-    pub user_text_start: u64,
-    pub user_text_end: u64,
     pub rodata_start: u64,
     pub rodata_end: u64,
     pub data_start: u64,
@@ -64,8 +61,6 @@ impl ImageLayout {
         let b = [
             self.text_start,
             self.text_end,
-            self.user_text_start,
-            self.user_text_end,
             self.rodata_start,
             self.rodata_end,
             self.data_start,
@@ -120,9 +115,8 @@ fn check_regions(
     usable: &[Range],
     mmio: &[MmioRegion],
 ) -> Result<(), MapError> {
-    let sections: [Span; 5] = [
+    let sections: [Span; 4] = [
         (image.text_start, image.text_end),
-        (image.user_text_start, image.user_text_end),
         (image.rodata_start, image.rodata_end),
         (image.data_start, image.data_end),
         (image.stack_bottom, image.stack_top),
@@ -184,14 +178,6 @@ pub fn build_kernel_map<M: PhysMem, F: FrameSource>(
         mem,
         frames,
         root,
-        image.user_text_start,
-        image.user_text_end,
-        Perm::KERNEL_RO,
-    )?;
-    map_section(
-        mem,
-        frames,
-        root,
         image.rodata_start,
         image.rodata_end,
         Perm::KERNEL_RO,
@@ -234,9 +220,7 @@ mod tests {
         ImageLayout {
             text_start: 0x8020_0000,
             text_end: 0x8020_3000,
-            user_text_start: 0x8020_3000,
-            user_text_end: 0x8020_4000,
-            rodata_start: 0x8020_4000,
+            rodata_start: 0x8020_3000,
             rodata_end: 0x8020_5000,
             data_start: 0x8020_5000,
             data_end: 0x8020_8000,

@@ -139,6 +139,16 @@ impl Image {
         &self.segments[..self.count]
     }
 
+    /// Whether `addr` is a valid place to start executing: 2-byte aligned and inside an
+    /// executable segment.
+    pub fn is_code(&self, addr: u64) -> bool {
+        addr & 1 == 0
+            && self
+                .segments()
+                .iter()
+                .any(|s| s.exec && addr >= s.vaddr && addr < s.vaddr + s.memsz)
+    }
+
     /// Highest address plus one of any segment, rounded up to a page.
     pub fn end(&self) -> u64 {
         self.segments()
@@ -294,18 +304,15 @@ pub fn parse(bytes: &[u8], window_start: u64, window_end: u64) -> Result<Image, 
         }
     }
 
-    let entry_ok = e_entry & 1 == 0
-        && segments[..count]
-            .iter()
-            .any(|s| s.exec && e_entry >= s.vaddr && e_entry < s.vaddr + s.memsz);
-    if !entry_ok {
-        return Err(ElfError::BadEntry);
-    }
-    Ok(Image {
+    let image = Image {
         entry: e_entry,
         segments,
         count,
-    })
+    };
+    if !image.is_code(e_entry) {
+        return Err(ElfError::BadEntry);
+    }
+    Ok(image)
 }
 
 #[cfg(test)]
@@ -738,6 +745,21 @@ mod tests {
         assert_eq!(at(LO + 0x1000), Err(ElfError::BadEntry), "inside data");
         assert_eq!(at(0), Err(ElfError::BadEntry));
         assert_eq!(at(u64::MAX), Err(ElfError::BadEntry));
+    }
+
+    #[test]
+    fn is_code_accepts_only_aligned_addresses_inside_executable_segments() {
+        let s = Spec::new(
+            vec![
+                Seg::load(RX, LO, &[0; 16], 16),
+                Seg::load(RW, LO + 0x1000, &[0; 16], 16),
+            ],
+            LO,
+        );
+        let img = parse(&write(&s), LO, HI).unwrap();
+        assert!(img.is_code(LO) && img.is_code(LO + 14));
+        assert!(!img.is_code(LO + 1) && !img.is_code(LO + 16) && !img.is_code(LO + 0x1000));
+        assert!(!img.is_code(0) && !img.is_code(u64::MAX));
     }
 
     #[test]

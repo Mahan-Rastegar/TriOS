@@ -33,7 +33,11 @@
  */
 #include <trios_abi.h>
 
-.section .user.text, "ax"
+.text
+/* The ELF needs an entry point; the kernel starts each test thread at its own symbol (see
+ * user/ktest.entries), so this one only has to be valid code. */
+.globl _start
+.set _start, user_ktest_check
 .globl user_ktest_check
 .globl user_ktest_fault
 .globl user_ktest_spin
@@ -219,8 +223,8 @@ user_ktest_fault_exec:
  * the header; scripts/ktest.sh checks the cause and the address.
  */
 user_ktest_fault_below_stack:
-    li      t0, 0x1010
-    sub     sp, sp, t0              /* sp = 0x401feff0: the unmapped guard page under the stack */
+    li      t0, 0x4010
+    sub     sp, sp, t0              /* sp = 0x401fbff0: the unmapped guard page under the 4 stack pages */
     sd      zero, 0(sp)
     j       .
 
@@ -259,3 +263,12 @@ user_ktest_fault_ebreak:
 user_ktest_fault_fp:
     fadd.d  ft0, ft0, ft0           /* sstatus.FS is off, so this must trap */
     j       .
+
+/*
+ * The data page at USER_DATA (0x4010_0000, where user.ld places .data): the isolation and
+ * several fault tests use it. One page, read-write, not executable.
+ */
+.section .data
+.balign 4096
+user_ktest_data:
+    .space  4096

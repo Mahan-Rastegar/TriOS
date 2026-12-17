@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Start symbols of the test threads, one per line, in thread order (the Makefile reads this).
+user_ktest_check
+user_ktest_fault
+user_ktest_spin
+user_ktest_exit
+user_ktest_iso_a
+user_ktest_iso_b
+user_ktest_fault_unmapped
+user_ktest_fault_kernel
+user_ktest_fault_wtext
+user_ktest_fault_exec
+user_ktest_fault_below_stack
+user_ktest_fault_uart
+user_ktest_fault_jump_kernel
+user_ktest_fault_noncanonical
+user_ktest_fault_misaligned_amo
+user_ktest_fault_csr
+user_ktest_fault_sret
+user_ktest_fault_ebreak
+user_ktest_fault_fp

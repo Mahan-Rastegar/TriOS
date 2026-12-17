@@ -5,6 +5,7 @@
 use crate::aspace::{self, USER_BASE, USER_STACK_TOP};
 use crate::console;
 use crate::dtb::{self, DtbError, DtbMemory, MAX_RAM_RANGES, MAX_RESERVED_RANGES};
+use crate::elf;
 use crate::frames::{FrameAllocator, PAGE_SIZE};
 use crate::layout::{self, ImageLayout, MmioRegion};
 use crate::meminit::{self, FallbackReason, MemoryPlan, Source, FALLBACK_REGION};
@@ -25,8 +26,6 @@ static mut KERNEL_ROOT: u64 = 0;
 static mut IMAGE: ImageLayout = ImageLayout {
     text_start: 0,
     text_end: 0,
-    user_text_start: 0,
-    user_text_end: 0,
     rodata_start: 0,
     rodata_end: 0,
     data_start: 0,
@@ -270,74 +269,123 @@ unsafe fn kernel() -> &'static mut KernelState {
     &mut *core::ptr::addr_of_mut!(KERNEL)
 }
 
-/// Build the thread table from `count` user entry points and return the index
-/// of the thread to start (or `NO_THREAD`).
+/// A user program embedded in the kernel image (C: `UserImage`).
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct UserImage {
+    /// First byte.
+    pub start: u64,
+    /// One past the last byte.
+    pub end: u64,
+}
+
+/// One thread to create (C: `ThreadSpec`): which image to load, and where it starts.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct ThreadSpec {
+    pub image: u32,
+    pub reserved: u32,
+    /// Start address inside the program, or 0 for the entry point named in its ELF header.
+    /// A program with several threads' code in one image (the test flavour) uses this.
+    pub entry: u64,
+}
+
+/// Build the thread table and return the index of the thread to start (or `NO_THREAD`).
 ///
-/// Every entry point is an address inside the kernel image's `.user.text` section. Each
-/// thread gets its own address space holding a private copy of that section at
-/// `USER_BASE`, plus a data page and a stack page (see `aspace`).
+/// Each thread gets its own address space, built from the ELF program `images[spec.image]` by
+/// `aspace::build_user_space_elf`. The images are read-only data in the kernel image; each is
+/// checked to lie inside it before a byte is read.
 ///
 /// # Safety
 ///
-/// `entries` must point to `count` readable `u64` values (it may be null if
-/// `count` is 0). Must be called once, after `rust_paging_init` and before the first trap.
+/// `images` must point to `nimages` readable `UserImage`s and `specs` to `nspecs` readable
+/// `ThreadSpec`s (either may be null if its count is 0). Must be called once, after
+/// `rust_paging_init` and before the first trap.
 #[no_mangle]
-pub unsafe extern "C" fn rust_kernel_init(entries: *const u64, count: u32) -> u32 {
-    let entries: &[u64] = if entries.is_null() || count == 0 {
+pub unsafe extern "C" fn rust_kernel_init(
+    images: *const UserImage,
+    nimages: u32,
+    specs: *const ThreadSpec,
+    nspecs: u32,
+) -> u32 {
+    let images: &[UserImage] = if images.is_null() || nimages == 0 {
         &[]
     } else {
-        core::slice::from_raw_parts(entries, count as usize)
+        core::slice::from_raw_parts(images, nimages as usize)
+    };
+    let specs: &[ThreadSpec] = if specs.is_null() || nspecs == 0 {
+        &[]
+    } else {
+        core::slice::from_raw_parts(specs, nspecs as usize)
     };
     let image = *core::ptr::addr_of!(IMAGE);
     let kernel_root = *core::ptr::addr_of!(KERNEL_ROOT);
-    if kernel_root == 0 || entries.len() > MAX_THREADS {
-        kprintln!("[kernel] cannot create threads: paging not ready or too many entries");
+    if kernel_root == 0 || specs.len() > MAX_THREADS {
+        kprintln!("[kernel] cannot create threads: paging not ready or too many threads");
         return NO_THREAD;
     }
-    let code_len = (image.user_text_end - image.user_text_start) as usize;
-    // SAFETY: the user text section lies inside the kernel image, which is mapped
-    // read-only in the kernel's address space.
-    let code = core::slice::from_raw_parts(image.user_text_start as *const u8, code_len);
 
-    let mut specs = [ThreadInit {
+    let mut inits = [ThreadInit {
         entry: 0,
         sp: 0,
         satp: 0,
     }; MAX_THREADS];
-    for (i, &entry) in entries.iter().enumerate() {
-        if entry < image.user_text_start || entry >= image.user_text_end {
+    for (i, spec) in specs.iter().enumerate() {
+        let Some(img) = images.get(spec.image as usize) else {
+            kprintln!("[kernel] thread {}: no program image {}", i, spec.image);
+            return NO_THREAD;
+        };
+        if img.start < image.rodata_start || img.end < img.start || img.end > image.rodata_end {
             kprintln!(
-                "[kernel] thread {} entry {:#x} is not in user text",
-                i,
-                entry
+                "[kernel] thread {}: program image is outside the kernel's rodata",
+                i
             );
             return NO_THREAD;
         }
-        let space = match aspace::build_user_space(
+        // SAFETY: the range lies inside the kernel's read-only data, which is mapped.
+        let bytes =
+            core::slice::from_raw_parts(img.start as *const u8, (img.end - img.start) as usize);
+        let (space, entry) = match aspace::build_user_space_elf(
             &mut IdentityMem,
             frames(),
             kernel_root,
-            code,
+            bytes,
             (i + 1) as u16,
         ) {
-            Ok(space) => space,
+            Ok(built) => built,
             Err(e) => {
-                kprintln!("[kernel] thread {}: cannot build address space: {:?}", i, e);
+                kprintln!("[kernel] thread {}: cannot load program: {:?}", i, e);
                 return NO_THREAD;
             }
         };
-        specs[i] = ThreadInit {
-            entry: USER_BASE + (entry - image.user_text_start),
+        let entry = if spec.entry == 0 {
+            entry
+        } else {
+            // The image parsed once already, so it parses again; the entry must be code.
+            let ok = elf::parse(bytes, USER_BASE, aspace::PROGRAM_LIMIT)
+                .is_ok_and(|p| p.is_code(spec.entry));
+            if !ok {
+                kprintln!(
+                    "[kernel] thread {}: start address {:#x} is not code",
+                    i,
+                    spec.entry
+                );
+                return NO_THREAD;
+            }
+            spec.entry
+        };
+        inits[i] = ThreadInit {
+            entry,
             sp: USER_STACK_TOP,
             satp: space.satp,
         };
     }
     kprintln!(
         "[kernel] threads: {} address spaces built, {} frames free",
-        entries.len(),
+        specs.len(),
         frames().free_count()
     );
-    kernel().init_threads(&specs[..entries.len()])
+    kernel().init_threads(&inits[..specs.len()])
 }
 
 /// The `satp` value of a thread's address space (0 if it has none or the index is bad).

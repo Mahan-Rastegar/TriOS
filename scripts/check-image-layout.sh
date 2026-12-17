@@ -17,7 +17,6 @@ sym() { "$NM" "$ELF" | awk -v s="$1" '$3 == s { print "0x" $1 }'; }
 
 # name start end
 regions="text $(sym _text_start) $(sym _text_end)
-user_text $(sym _user_text_start) $(sym _user_text_end)
 rodata $(sym _rodata_start) $(sym _rodata_end)
 data $(sym _data_start) $(sym _data_end)
 stack $(sym _stack_guard_start) $(sym _kernel_stack_top)"
