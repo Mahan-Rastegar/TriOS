@@ -153,7 +153,7 @@ fn pte_addr(table: u64, va: u64, level: u32) -> u64 {
     table + index(va, level) * 8
 }
 
-fn pte_pa(pte: u64) -> u64 {
+pub(crate) fn pte_pa(pte: u64) -> u64 {
     ((pte >> 10) & PPN_MASK) << 12
 }
 
@@ -161,7 +161,7 @@ fn make_pte(pa: u64, flags: u64) -> u64 {
     ((pa >> 12) << 10) | flags
 }
 
-fn is_leaf(pte: u64) -> bool {
+pub(crate) fn is_leaf(pte: u64) -> bool {
     pte & (PTE_R | PTE_W | PTE_X) != 0
 }
 

@@ -39,6 +39,9 @@ pub enum FrameError {
 pub trait FrameSource {
     /// Allocate one frame and return its physical address, or `None` if memory is exhausted.
     fn alloc_frame(&mut self) -> Option<u64>;
+    /// Give a frame back. Returns `false` (and changes nothing) if `pa` is not an allocated frame
+    /// of this source.
+    fn free_frame(&mut self, pa: u64) -> bool;
 }
 
 pub struct FrameAllocator {
@@ -215,6 +218,9 @@ impl Default for FrameAllocator {
 impl FrameSource for FrameAllocator {
     fn alloc_frame(&mut self) -> Option<u64> {
         self.alloc()
+    }
+    fn free_frame(&mut self, pa: u64) -> bool {
+        self.free(pa).is_ok()
     }
 }
 
