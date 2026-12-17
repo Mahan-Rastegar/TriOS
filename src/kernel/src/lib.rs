@@ -10,6 +10,7 @@
 pub mod console;
 pub mod aspace;
 pub mod dtb;
+pub mod elf;
 #[cfg(not(test))]
 pub mod ffi;
 pub mod frames;
