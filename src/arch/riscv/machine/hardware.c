@@ -21,6 +21,7 @@ extern const char user_image_ktest_start[], user_image_ktest_end[];
 extern const char user_image_ping_start[], user_image_ping_end[];
 extern const char user_image_pong_start[], user_image_pong_end[];
 extern const char user_image_bad_start[], user_image_bad_end[];
+extern const char user_image_idle_start[], user_image_idle_end[];
 #define FIRST_USER_IMAGE user_image_ping_start
 #endif
 
@@ -35,6 +36,7 @@ static const UserImage user_images[] = {
     IMAGE_OF(ping),
     IMAGE_OF(pong),
     IMAGE_OF(bad),
+    IMAGE_OF(idle),
 #endif
 };
 
@@ -47,6 +49,9 @@ static const ThreadSpec thread_specs[] = {
     { .image = 0, .priority = 10, .slice_ticks = 1 },    /* ping */
     { .image = 1, .priority = 10, .slice_ticks = 1 },    /* pong */
     { .image = 2, .priority = 10, .slice_ticks = 1 },    /* bad: misbehaves on purpose, thread 2 */
+    /* idle: the lowest priority; it runs only while every other thread sleeps or is dead, so the
+     * kernel always has something to run (it has no idle loop of its own). */
+    { .image = 3, .priority = 0, .slice_ticks = 1 },
 #endif
 };
 

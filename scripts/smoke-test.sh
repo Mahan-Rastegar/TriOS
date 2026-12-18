@@ -59,8 +59,10 @@ fi
 
 ping=$(grep -ao '\[PING\]' "$out" | wc -l)
 pong=$(grep -ao '\[PONG\]' "$out" | wc -l)
-if [ "$ping" -lt "$MIN_COUNT" ] || [ "$pong" -lt "$MIN_COUNT" ]; then
-    echo "smoke: expected >= $MIN_COUNT of each marker, saw PING=$ping PONG=$pong" >&2
+idle=$(grep -ao '\[IDLE\]' "$out" | wc -l)
+# PING and PONG sleep between lines, so the lowest-priority thread must get the CPU meanwhile.
+if [ "$ping" -lt "$MIN_COUNT" ] || [ "$pong" -lt "$MIN_COUNT" ] || [ "$idle" -lt "$MIN_COUNT" ]; then
+    echo "smoke: expected >= $MIN_COUNT of each marker, saw PING=$ping PONG=$pong IDLE=$idle" >&2
     echo "---- serial output ----" >&2
     cat "$out" >&2
     exit 1
@@ -79,4 +81,4 @@ for text in "${wanted[@]}"; do
     fi
 done
 
-echo "smoke: OK (PING=$ping PONG=$pong in ${TIMEOUT}s)"
+echo "smoke: OK (PING=$ping PONG=$pong IDLE=$idle in ${TIMEOUT}s)"

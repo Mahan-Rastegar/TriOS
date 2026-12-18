@@ -13,6 +13,7 @@
 #define SYS_YIELD     2   /* give up the CPU                                     */
 #define SYS_EXIT      3   /* a0 = exit status; does not return                   */
 #define SYS_GETTID    4   /* returns the caller's thread id in a1                */
+#define SYS_SLEEP     5   /* a0 = ticks; blocks that long (0 = yield)            */
 
 /* Test builds only (`make ktest`): the checker reports its verdict. a0 = 0 for pass,
  * otherwise the number of the failed check. Normal builds answer ERR_NOSYS. */

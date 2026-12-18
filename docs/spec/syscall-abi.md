@@ -50,6 +50,7 @@ Any number that is not assigned returns `ERR_NOSYS`; the calling thread keeps ru
 | 2 | `SYS_YIELD` | none | 0 | give up the CPU; the thread stays runnable |
 | 3 | `SYS_EXIT` | `a0` = exit status | does not return | the thread becomes `Dead`; its status is recorded |
 | 4 | `SYS_GETTID` | none | thread id | return the caller's thread index |
+| 5 | `SYS_SLEEP` | `a0` = ticks | 0 | block for that many timer ticks (about 100 ms each on QEMU `virt`); 0 acts as `SYS_YIELD` |
 
 `SYS_PUTC` is a debugging aid and will be replaced by a console server in Phase 6.
 

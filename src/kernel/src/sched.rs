@@ -122,6 +122,7 @@ pub const SYS_PUTC: u64 = 1;
 pub const SYS_YIELD: u64 = 2;
 pub const SYS_EXIT: u64 = 3;
 pub const SYS_GETTID: u64 = 4;
+pub const SYS_SLEEP: u64 = 5;
 /// Only exists when built with the `ktest` feature; otherwise it is `ERR_NOSYS`.
 pub const SYS_KTEST_DONE: u64 = 63;
 
@@ -146,10 +147,19 @@ pub enum ThreadState {
     Runnable,
     /// Executing now; at most one thread is in this state.
     Running,
-    /// Waiting for an event (not used yet: IPC and interrupts come in Phase 4).
+    /// Waiting for an event; `Thread::block` says which (IPC and interrupts come in Phase 4).
     Blocked,
     /// Finished or killed; the slot is not reused yet.
     Dead,
+}
+
+/// What a `Blocked` thread is waiting for.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum BlockReason {
+    /// Not blocked.
+    None,
+    /// `SYS_SLEEP`: until the tick counter reaches `Thread::wake_at`.
+    Sleep,
 }
 
 #[derive(Copy, Clone)]
@@ -170,6 +180,10 @@ pub struct Thread {
     /// Position in the ready queue of its priority: the smaller, the earlier it runs. Only
     /// meaningful while `Runnable`. See `KernelState::enqueue_tail`.
     pub queued: i64,
+    /// Why the thread is `Blocked` (`BlockReason::None` in every other state).
+    pub block: BlockReason,
+    /// For `BlockReason::Sleep`: the value of `KernelState::ticks` at which the thread wakes.
+    pub wake_at: u64,
 }
 
 impl Thread {
@@ -183,6 +197,8 @@ impl Thread {
             slice: DEFAULT_SLICE_TICKS,
             slice_left: DEFAULT_SLICE_TICKS,
             queued: 0,
+            block: BlockReason::None,
+            wake_at: 0,
         }
     }
 }
@@ -212,6 +228,8 @@ pub struct KernelState {
     /// the front (`head` shrinks), so it resumes before its peers.
     tail: i64,
     head: i64,
+    /// Timer ticks since boot (the kernel's clock; `SYS_SLEEP` counts in these).
+    pub ticks: u64,
 }
 
 impl KernelState {
@@ -221,6 +239,7 @@ impl KernelState {
             current: 0,
             tail: 0,
             head: 0,
+            ticks: 0,
         }
     }
 
@@ -232,6 +251,23 @@ impl KernelState {
     fn enqueue_head(&mut self, i: usize) {
         self.head -= 1;
         self.threads[i].queued = self.head;
+    }
+
+    /// Advance the clock by one tick and make every sleeper whose time has come runnable, at the
+    /// back of the queue of its priority (so threads that wake in the same tick run in index order).
+    fn tick_clock(&mut self) {
+        self.ticks += 1;
+        for i in 0..MAX_THREADS {
+            let t = &self.threads[i];
+            if t.state == ThreadState::Blocked
+                && t.block == BlockReason::Sleep
+                && t.wake_at <= self.ticks
+            {
+                self.threads[i].state = ThreadState::Runnable;
+                self.threads[i].block = BlockReason::None;
+                self.enqueue_tail(i);
+            }
+        }
     }
 
     /// Set the priority of an existing thread. Returns `false` for an unused slot.
@@ -450,6 +486,18 @@ impl KernelState {
                 (ERR_OK, 0)
             }
             SYS_GETTID => (ERR_OK, tid),
+            SYS_SLEEP => {
+                // Sleeping for 0 ticks is a yield. Otherwise the thread blocks until `arg0`
+                // ticks from now have passed (it wakes at the tick that completes them).
+                if arg0 == 0 {
+                    yield_cpu = true;
+                } else {
+                    thread.state = ThreadState::Blocked;
+                    thread.block = BlockReason::Sleep;
+                    thread.wake_at = self.ticks.saturating_add(arg0);
+                }
+                (ERR_OK, 0)
+            }
             SYS_KTEST_DONE if cfg!(feature = "ktest") => {
                 event = Event::KtestDone {
                     code: arg0,
@@ -509,6 +557,7 @@ impl KernelState {
             self.syscall()
         } else if scause == SCAUSE_SUPERVISOR_TIMER {
             next_timer_cmp = TIMER_TICK_INTERVAL;
+            self.tick_clock();
             // One tick of the running thread's slice is used up; when the slice is over the
             // thread goes to the back of its queue.
             let t = &mut self.threads[self.current];
@@ -764,7 +813,7 @@ mod tests {
 
     #[test]
     fn unknown_syscalls_fail_with_nosys_and_zero_value() {
-        for number in [0, 5, 62, 64, 65, 999, u64::MAX] {
+        for number in [0, 6, 62, 64, 65, 999, u64::MAX] {
             let mut k = kernel();
             let (_, out) = ecall(&mut k, number, 7);
             assert_eq!(out, Event::None, "syscall {number}");
@@ -877,6 +926,7 @@ mod tests {
         assert_eq!(defined("SYS_YIELD"), SYS_YIELD);
         assert_eq!(defined("SYS_EXIT"), SYS_EXIT);
         assert_eq!(defined("SYS_GETTID"), SYS_GETTID);
+        assert_eq!(defined("SYS_SLEEP"), SYS_SLEEP);
         assert_eq!(defined("SYS_KTEST_DONE"), SYS_KTEST_DONE);
         assert_eq!(defined("ERR_OK"), ERR_OK);
         assert_eq!(defined("ERR_NOSYS"), ERR_NOSYS);
@@ -1351,5 +1401,121 @@ mod tests {
             }
         }
         assert!(ran.iter().filter(|&&n| n > 0).count() >= 3, "{ran:?}");
+    }
+
+    // ---- Sleeping (task T3.5) ------------------------------------------------------------
+
+    #[test]
+    fn sleep_blocks_the_caller_and_wakes_it_after_exactly_that_many_ticks() {
+        let mut k = prio_kernel(&[5, 0]);
+        let (a, _) = ecall(&mut k, SYS_SLEEP, 3);
+        assert_eq!(
+            a.next_thread_idx, 1,
+            "the lower-priority thread gets the CPU"
+        );
+        assert_eq!(k.threads[0].state, ThreadState::Blocked);
+        assert_eq!(k.threads[0].block, BlockReason::Sleep);
+        assert_eq!(k.threads[0].frame.x[10], ERR_OK);
+        assert!(k.invariant_holds());
+        assert_eq!(tick(&mut k), 1, "tick 1: still asleep");
+        assert_eq!(tick(&mut k), 1, "tick 2: still asleep");
+        assert_eq!(
+            tick(&mut k),
+            0,
+            "tick 3: awake, and it outranks thread 1, so it preempts"
+        );
+        assert_eq!(k.threads[0].block, BlockReason::None);
+        assert!(k.invariant_holds());
+    }
+
+    #[test]
+    fn sleep_zero_is_a_yield() {
+        let mut k = prio_kernel(&[1, 1]);
+        let (a, _) = ecall(&mut k, SYS_SLEEP, 0);
+        assert_eq!(a.next_thread_idx, 1);
+        assert_eq!(k.threads[0].state, ThreadState::Runnable);
+        assert_eq!(k.threads[0].block, BlockReason::None);
+    }
+
+    #[test]
+    fn a_woken_thread_waits_for_its_turn_if_it_does_not_outrank_the_runner() {
+        let mut k = prio_kernel(&[3, 3]);
+        ecall(&mut k, SYS_SLEEP, 1); // thread 0 sleeps, thread 1 runs
+        assert_eq!(k.current, 1);
+        // The tick wakes thread 0 and also ends thread 1's one-tick slice: 0 goes first.
+        assert_eq!(tick(&mut k), 0);
+        assert_eq!(k.threads[1].state, ThreadState::Runnable);
+    }
+
+    #[test]
+    fn sleepers_that_wake_in_the_same_tick_run_in_the_order_they_went_to_sleep_by_index() {
+        let mut k = prio_kernel(&[9, 9, 9, 0]);
+        ecall(&mut k, SYS_SLEEP, 2); // thread 0
+        assert_eq!(k.current, 1);
+        ecall(&mut k, SYS_SLEEP, 2); // thread 1 (wakes one tick later than 0 in clock terms)
+        assert_eq!(k.current, 2);
+        ecall(&mut k, SYS_SLEEP, 1); // thread 2
+        assert_eq!(k.current, 3);
+        assert_eq!(tick(&mut k), 2, "thread 2 wakes first");
+        ecall(&mut k, SYS_SLEEP, 5);
+        assert_eq!(k.current, 3);
+        assert_eq!(
+            tick(&mut k),
+            0,
+            "threads 0 and 1 wake in the same tick; index order"
+        );
+        assert_eq!(k.threads[1].state, ThreadState::Runnable);
+    }
+
+    #[test]
+    fn a_sleeping_thread_never_runs_and_the_clock_counts_ticks() {
+        let mut k = prio_kernel(&[2, 1]);
+        ecall(&mut k, SYS_SLEEP, 1000);
+        for _ in 0..500 {
+            assert_eq!(tick(&mut k), 1);
+        }
+        assert_eq!(k.ticks, 500);
+        assert_eq!(k.threads[0].state, ThreadState::Blocked);
+    }
+
+    #[test]
+    fn a_huge_sleep_does_not_overflow() {
+        let mut k = prio_kernel(&[2, 1]);
+        k.ticks = u64::MAX - 1;
+        ecall(&mut k, SYS_SLEEP, u64::MAX);
+        assert_eq!(k.threads[0].wake_at, u64::MAX, "saturates");
+        assert_eq!(k.threads[0].state, ThreadState::Blocked);
+    }
+
+    #[test]
+    fn nothing_runnable_while_everyone_sleeps_reports_no_thread_and_wakes_later() {
+        // The production system keeps a lowest-priority idle thread, so this is a corner case:
+        // the core reports NO_THREAD, and the sleeper still wakes if the HAL keeps ticking.
+        let mut k = prio_kernel(&[1]);
+        let (a, _) = ecall(&mut k, SYS_SLEEP, 2);
+        assert_eq!(a.next_thread_idx, NO_THREAD);
+        assert_eq!(tick(&mut k), NO_THREAD);
+        assert_eq!(tick(&mut k), 0);
+        assert_eq!(k.threads[0].state, ThreadState::Running);
+    }
+
+    #[test]
+    fn a_dead_thread_is_never_woken() {
+        let mut k = prio_kernel(&[1, 0]);
+        ecall(&mut k, SYS_SLEEP, 1);
+        k.threads[0].state = ThreadState::Dead;
+        assert_eq!(tick(&mut k), 1);
+        assert_eq!(k.threads[0].state, ThreadState::Dead);
+    }
+
+    #[test]
+    fn a_woken_thread_queues_behind_peers_that_were_already_waiting() {
+        let mut k = prio_kernel(&[3, 3, 3]);
+        ecall(&mut k, SYS_SLEEP, 1); // thread 0 sleeps; 1 runs, 2 has been waiting since boot
+        assert_eq!(k.current, 1);
+        // The tick wakes 0 and ends 1's slice. Order of arrival: 2 (long ago), 0 (woke), 1.
+        assert_eq!(tick(&mut k), 2);
+        assert_eq!(tick(&mut k), 0);
+        assert_eq!(tick(&mut k), 1);
     }
 }

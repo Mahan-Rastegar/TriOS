@@ -19,7 +19,8 @@ stateDiagram-v2
     Running --> Dead: exit or killed
 ```
 
-`Blocked` exists but nothing enters it yet. `Dead` slots are not reused yet.
+A thread enters `Blocked` with a reason (`BlockReason`); today the only reason is `Sleep` (`SYS_SLEEP`). IPC and
+interrupt waits arrive in Phase 4. `Dead` slots are not reused yet.
 
 ## Policy
 
@@ -40,6 +41,19 @@ Fixed priorities with round-robin inside a priority (ADR-0012, proposed).
 
 The scheduler runs when the current thread yields, when its slice ends, when the current thread is no longer `Running`
 (it died or blocked), and when a thread of higher priority than the running one is runnable (checked at every trap).
+
+## Sleeping
+
+`SYS_SLEEP(n)` blocks the caller for `n` timer ticks (`n = 0` acts as a yield). The kernel counts ticks in
+`KernelState::ticks`; the sleeper records `wake_at = ticks + n` (saturating, so a huge `n` cannot wrap) and its state
+becomes `Blocked` with reason `Sleep`. Each timer tick advances the clock and wakes every sleeper whose time has come,
+in index order, at the back of the queue of its priority. If it outranks the running thread it takes the CPU at once,
+because the priority check runs at every trap.
+
+The kernel has no idle loop of its own: with every thread sleeping the core returns `NO_THREAD` and the HAL halts. The
+production image therefore always contains the `idle` program, a priority-0 thread that never blocks. It is also the
+demonstration of priorities: `ping` and `pong` sleep one and two ticks between lines, and `idle` prints while they do.
+The smoke test checks that all three markers appear and that PING appears about twice as often as PONG.
 
 There is no system call to change a priority: that takes authority, so it comes with capabilities in Phase 4.
 

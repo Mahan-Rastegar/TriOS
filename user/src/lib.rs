@@ -10,6 +10,7 @@ pub const SYS_PUTC: usize = 1;
 pub const SYS_YIELD: usize = 2;
 pub const SYS_EXIT: usize = 3;
 pub const SYS_GETTID: usize = 4;
+pub const SYS_SLEEP: usize = 5;
 
 pub const ERR_OK: usize = 0;
 
@@ -45,6 +46,12 @@ pub fn puts(text: &str) {
 /// Give up the CPU until the scheduler runs this thread again.
 pub fn yield_now() {
     syscall(SYS_YIELD, 0);
+}
+
+/// Block for `ticks` timer ticks (a tick is about 100 ms on QEMU `virt`); 0 acts like `yield_now`.
+/// Other threads, including lower-priority ones, run meanwhile.
+pub fn sleep(ticks: usize) {
+    syscall(SYS_SLEEP, ticks);
 }
 
 /// The calling thread's id.
