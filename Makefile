@@ -173,6 +173,7 @@ ktest-run: $(KERNEL_ELF)
 test:
 	$(CARGO) test --manifest-path src/kernel/Cargo.toml
 	$(CARGO) test --manifest-path src/kernel/Cargo.toml --features ktest
+	$(CARGO) test --manifest-path lib/Cargo.toml --workspace
 	scripts/check-user-abi.sh
 
 license-check:
@@ -181,11 +182,13 @@ license-check:
 fmt-check:
 	$(CARGO) fmt --manifest-path src/kernel/Cargo.toml --check
 	$(CARGO) fmt --manifest-path user/Cargo.toml --check
+	$(CARGO) fmt --manifest-path lib/Cargo.toml --all --check
 
 # Lints the library and its tests on the host. The crate has no target-specific
 # Rust code, so this is equivalent to linting for RISC-V and needs no extra target.
 clippy:
 	$(CARGO) clippy --manifest-path src/kernel/Cargo.toml --all-targets -- -D warnings
+	$(CARGO) clippy --manifest-path lib/Cargo.toml --workspace --all-targets -- -D warnings
 	$(USER_CARGO_ENV) $(CARGO) clippy --manifest-path user/Cargo.toml --release --target $(RUST_TARGET) --target-dir build/user-target -- -D warnings
 
 clean:

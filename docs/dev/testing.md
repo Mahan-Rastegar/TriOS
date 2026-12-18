@@ -6,6 +6,7 @@ TriOS is tested at three levels. Each level catches a different class of bug.
 | Level | Command | Runs on | What it covers |
 |---|---|---|---|
 | 1. Host unit tests | `make test` | your computer | the pure Rust logic: scheduler, syscall results, frame allocator, Sv39 page tables, DTB reader, kernel map and address spaces |
+| 1b. Library tests | `make test` (same command) | your computer | the user-space libraries of the Plan 9 model: the 9P codec, the namespace and the RAM file server, and a loopback test that runs all three together |
 | 2. Boot smoke test | `make smoke` | QEMU | the whole stack boots and the demo threads run |
 | 3. In-kernel tests | `make ktest` | QEMU | user-mode programs check the real syscall ABI, fault handling and preemption |
 
@@ -15,7 +16,7 @@ The Rust kernel core is a state machine with no hardware access, so it compiles
 and runs on the host as an ordinary Rust test binary:
 
 ```sh
-make test          # cargo test --manifest-path src/kernel/Cargo.toml
+make test          # cargo test --manifest-path src/kernel/Cargo.toml (both configurations), then lib/
 ```
 
 How it works:
@@ -130,3 +131,26 @@ named stop passing, and no others:
 
 Case 11 checks the MMU's own rule for non-canonical addresses, which `layout.rs` cannot break. With none of the
 changes all 15 cases pass.
+
+## 1b. The user-space libraries (`lib/`)
+
+`lib/` is a Cargo workspace of three `no_std` crates (ADR-0013): `ninep`, `ns` and `ramfs`. They run on the host like
+the kernel core. What the tests promise:
+
+* **`ninep`**: every message type round-trips; known byte sequences (hand-derived from the manual) encode and decode
+  exactly; every truncation, extension and single-byte change of every message is handled without a panic; random
+  bytes never panic; a wire length can never make the decoder read outside its buffer; encoding into a too-small
+  buffer fails and writes nothing past it.
+* **`ns`**: paths are cleaned and `..` cannot leave the root; mount orders (replace, before, after) decide who wins in a
+  union; unmounting brings the old contents back; a cloned namespace is independent; full tables are errors; a long
+  random sequence of mounts, binds and unmounts keeps the tables consistent.
+* **`ramfs`**: each 9P operation, including permission checks, the stale-fid rule (a removed file's fid cannot see the
+  slot's next file), directory reads that must land on entry boundaries, and 40,000 random messages that must never
+  panic or break the table invariants.
+* **`lib/ramfs/tests/loopback.rs`**: a namespace over two file servers speaking real encoded 9P: mounts, a union with a
+  create target, a child namespace that cannot see what its parent can, and a measured count of messages per path
+  lookup.
+
+Mutation checks were run by hand: 21 deliberate faults across the three crates, 19 caught (one only after a test was
+added for it); the two survivors are equivalent mutants (a wrapping add that cannot overflow on a 64-bit target, and a
+bound that can never be zero).

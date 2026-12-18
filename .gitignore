@@ -1,5 +1,6 @@
 build/
 src/kernel/target/
+lib/target/
 docs/bin/
 docs/include/
 docs/lib/

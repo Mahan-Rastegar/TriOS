@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "ninep"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+description = "9P2000 wire codec: no_std, no heap, never panics on any input"

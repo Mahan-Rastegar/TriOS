@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# User-space libraries for the Plan 9 model (ADR-0013). All are `no_std`, use no heap and are
+# tested on the host; programs under `user/` will depend on them by path.
+[workspace]
+resolver = "2"
+members = ["ninep", "ns", "ramfs"]
+
+[workspace.package]
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+edition = "2021"

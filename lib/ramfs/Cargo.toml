@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "ramfs"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+description = "A RAM file server as a 9P2000 state machine (no_std, no heap)"
+
+[dependencies]
+ninep = { path = "../ninep" }
+
+[dev-dependencies]
+ns = { path = "../ns" }

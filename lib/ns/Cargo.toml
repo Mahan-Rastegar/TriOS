@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "ns"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+description = "Per-process namespaces: bind, mount, union directories (no_std, no heap)"
