@@ -16,7 +16,7 @@ is complete only when its exit check passes and its documentation is written.
 | 3 | Processes, threads, user mode | ELF loader, real user programs, priorities, blocking |
 | 4 | Capabilities and IPC | capability table, endpoints, synchronous IPC, untyped memory, fault forwarding |
 | 5 | Formal verification v1 | Lean model, Aeneas extraction, first proofs (scheduler, capabilities, IPC) |
-| 6 | User-space servers and drivers | init, console, pager, process server, virtio-blk, filesystem and VFS servers |
+| 6 | User-space servers and drivers | init and the first namespace, `/srv`, console, pager, process server, virtio-blk, file servers, all speaking 9P2000 (ADR-0013) |
 | 7 | POSIX layer | libc port, `fork`/`exec` emulation, signals, threads, shell and utilities |
 | 8 | Compatibility personalities | Linux riscv64 binary compatibility, BSD and Redox source compatibility |
 | 9 | Hardening, SMP, performance | benchmarks, big-kernel-lock multicore, fuzzing, publication |
@@ -32,6 +32,7 @@ while it is still small.
 3. No kernel heap. Kernel objects are carved out of untyped memory handed to the root task.
 4. The kernel is sequential (one entry at a time); the multicore configuration uses a big kernel lock, as in seL4 (ADR-0005).
 5. Every design decision gets an ADR in `docs/adr/`.
+6. User space follows the Plan 9 model (ADR-0013, proposed): every resource is a file served by a user-space server over 9P2000, and every process has its own namespace, kept in user space. The kernel knows nothing about files or names.
 
 ## Current status
 
