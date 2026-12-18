@@ -119,7 +119,6 @@ Identity mapped; permissions by region (built by `layout::build_kernel_map`):
 |---|---|
 | firmware (start of the kernel's RAM bank to the kernel start) | unmapped |
 | kernel text | R X |
-| user-text templates (`.user.text`) | R (the code copied into each thread) |
 | read-only data | R |
 | data and bss | R W |
 | stack guard page | **unmapped** |
@@ -171,16 +170,20 @@ That is why a thread costs one level-1 and one level-0 table, six frames with th
 
 ## User address spaces
 
-Built by `aspace::build_user_space`. Each thread has a root table whose kernel entries are copies of the kernel root's.
+Built by `aspace::build_user_space_elf` from an ELF file ([ELF loading](elf-loading.md)). Each thread has a root
+table whose kernel entries are copies of the kernel root's.
 
 ```text
-0x4000_0000  code   R X   private copy of .user.text (until the Phase 3 ELF loader)
-0x4010_0000  data   R W   one zeroed page
-0x401f_e000  (unmapped: stack guard)
-0x401f_f000  stack  R W   initial sp = 0x4020_0000
+0x4000_0000  text    R X   from the ELF file (user/user.ld)
+             rodata  R     its own page
+0x4010_0000  data+bss R W  from the ELF file
+0x401f_b000  (unmapped: stack guard)
+0x401f_c000  stack  R W   four pages, initial sp = 0x4020_0000
 ```
 
-Cost: six frames per thread (root, level-1 and level-0 tables, code, data, stack).
+Cost: three table frames (root, level 1, level 0), one frame per page the program occupies, and four stack frames.
+The `bad` demo program (one page of code) takes 8; the boot log prints the figure when a thread's space is freed. When a
+thread dies, a later trap gives all of these frames back (`destroy_user_space`).
 
 `satp` = `8 << 60` (Sv39) | ASID (`tid + 1`) | root PPN. On a thread switch the core returns the next thread's `satp`
 in `HalAction.next_satp`; the HAL writes it (if different) and runs `sfence.vma`.

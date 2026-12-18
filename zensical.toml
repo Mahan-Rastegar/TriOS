@@ -44,6 +44,8 @@ nav = [
     "kernel/scheduler.md",
     "kernel/interrupts.md",
     "kernel/memory.md",
+    "kernel/elf-loading.md",
+    "kernel/objects.md",
   ] },
   { "User space" = [
     "userspace/index.md",

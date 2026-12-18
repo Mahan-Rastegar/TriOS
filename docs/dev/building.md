@@ -41,12 +41,12 @@ make run      # qemu-system-riscv64 -machine virt -nographic -kernel build/kerne
 
 Quit QEMU with `Ctrl-A` then `x`.
 
-Expected output, derived from reading `user/ping_pong.S` (the two demo threads
-alternate on a timer tick):
+Expected output, derived from reading `user/src/bin/` (`ping` and `pong` print a
+line and sleep; `idle` prints while they sleep, so you see `[IDLE]` runs with a `[PING]` every tick and a `[PONG]`
+every second tick):
 
 ```text
-[PING] [PONG]
-[PING] [PONG]
+[IDLE] [IDLE] [PING] [IDLE] [PONG]
 ...
 ```
 

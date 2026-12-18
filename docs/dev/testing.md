@@ -97,7 +97,7 @@ prints `KTEST KFAULT PASS case N (...)` or `FAIL`, and powers QEMU off with stat
 
 | Cases | What the kernel does | Protection it checks |
 |---|---|---|
-| 1 to 3 | stores to its code, its read-only data, the user-code templates | no page is writable and executable; read-only stays read-only |
+| 1 to 3 | stores to its code, its read-only data, the embedded user programs | no page is writable and executable; read-only stays read-only |
 | 4, 5 | stores to the first and the last word of the stack guard | the guard page is unmapped |
 | 6 to 10 | loads from page 0, from the firmware at the start of RAM, from the page below the kernel, from the first address past RAM (the script runs QEMU's default 128 MiB), from a device window that is not mapped | what the kernel does not map, it cannot touch |
 | 11 | loads from a non-canonical address | the MMU rejects it |
@@ -118,7 +118,7 @@ named stop passing, and no others:
 |---|---|
 | kernel code also writable | 1 |
 | read-only data writable | 2 |
-| user-code templates writable | 3 |
+| embedded user programs (`.user_images` in rodata) writable | 3 |
 | stack guard page mapped | 4, 5, 15 |
 | page 0 mapped | 6 |
 | firmware range (`0x80000000` up to the kernel) mapped | 7, 8 |

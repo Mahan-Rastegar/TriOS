@@ -7,5 +7,7 @@ Descriptive documents of what the kernel does today:
 * [Scheduler](scheduler.md)
 * [Interrupts](interrupts.md)
 * [Memory management](memory.md)
+* [ELF loading](elf-loading.md)
+* [Kernel objects](objects.md)
 
-Objects and capabilities come with Phase 4.
+Capabilities come with Phase 4.

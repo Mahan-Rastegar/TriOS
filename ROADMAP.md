@@ -35,4 +35,4 @@ while it is still small.
 
 ## Current status
 
-Phases 0, 1 and 2 are done. Phase 3 (loading real user programs) is next. See `docs/` for the detailed task plan per phase.
+Phases 0 to 3 are done. Phase 4 (capabilities and IPC) is next. See `docs/` for the detailed task plan per phase.
