@@ -266,6 +266,26 @@ impl KernelState {
             .fold(0, |mask, (i, _)| mask | (1 << i))
     }
 
+    /// Hand out the address space of one dead thread whose space is no longer in use, as
+    /// `(tid, satp)`, and forget it so that it is handed out only once (task T3.3). `None` when
+    /// there is nothing to give back.
+    ///
+    /// A thread cannot free the page tables it is running on, so a dying thread's space is
+    /// returned by a later trap, when another thread (or none) is running. The space of the
+    /// current thread is never handed out, even if the thread is dead: its `satp` is the one
+    /// still loaded in the hardware until the HAL switches to the next thread.
+    pub fn take_dead_space(&mut self) -> Option<(usize, u64)> {
+        let active = self.threads[self.current].satp;
+        let (tid, thread) = self
+            .threads
+            .iter_mut()
+            .enumerate()
+            .find(|(_, t)| t.state == ThreadState::Dead && t.satp != 0 && t.satp != active)?;
+        let satp = thread.satp;
+        thread.satp = 0;
+        Some((tid, satp))
+    }
+
     /// Mark the current thread `Dead`. The caller must reschedule afterwards.
     pub fn kill_current(&mut self) {
         self.threads[self.current].state = ThreadState::Dead;
@@ -896,5 +916,104 @@ mod tests {
                 assert_eq!(next, k.current);
             }
         }
+    }
+
+    // ---- giving back the address space of a dead thread (task T3.3) ----
+
+    fn three_threads_with_spaces() -> KernelState {
+        let mut k = KernelState::new();
+        let specs: Vec<ThreadInit> = (1..=3)
+            .map(|i| ThreadInit {
+                entry: 0x4000_0000,
+                sp: 0x4020_0000,
+                satp: 0x8000_0000_0000_0000 | (i << 44) | (0x1000 + i),
+            })
+            .collect();
+        k.init_threads(&specs);
+        k
+    }
+
+    #[test]
+    fn nothing_is_given_back_while_every_thread_is_alive() {
+        let mut k = three_threads_with_spaces();
+        assert_eq!(k.take_dead_space(), None);
+        ecall(&mut k, SYS_YIELD, 0);
+        assert_eq!(k.take_dead_space(), None);
+    }
+
+    #[test]
+    fn the_space_of_the_running_thread_is_never_given_back_even_when_it_just_died() {
+        let mut k = three_threads_with_spaces();
+        let before = k.threads[0].satp;
+        // Thread 0 exits; the trap switches to thread 1. The next trap starts with thread 1
+        // current, so thread 0's space can go.
+        ecall(&mut k, SYS_EXIT, 5);
+        assert_eq!(k.current, 1);
+        assert_eq!(k.take_dead_space(), Some((0, before)));
+        assert_eq!(k.threads[0].satp, 0);
+        // Only once.
+        assert_eq!(k.take_dead_space(), None);
+        // A dead thread that is still `current` (nothing else could run) keeps its space.
+        let mut k = KernelState::new();
+        k.init_threads(&[ThreadInit {
+            entry: 0x1000,
+            sp: 0,
+            satp: 0xabc,
+        }]);
+        ecall(&mut k, SYS_EXIT, 0);
+        assert_eq!(k.threads[0].state, ThreadState::Dead);
+        assert_eq!(k.take_dead_space(), None);
+    }
+
+    #[test]
+    fn a_faulting_thread_gives_its_space_back_too_and_each_space_once() {
+        let mut k = three_threads_with_spaces();
+        let (s0, s1) = (k.threads[0].satp, k.threads[1].satp);
+        k.handle_trap(0x2, 0); // illegal instruction in thread 0: killed
+        assert_eq!(k.current, 1);
+        // Thread 1 is current: thread 0's space is free, its own is not.
+        k.threads[1].state = ThreadState::Dead;
+        let mut got = vec![];
+        while let Some(x) = k.take_dead_space() {
+            got.push(x);
+        }
+        assert_eq!(
+            got,
+            vec![(0, s0)],
+            "thread 1 is current, so only thread 0's goes"
+        );
+        // After switching to thread 2, thread 1's space is free too.
+        k.current = 2;
+        k.threads[2].state = ThreadState::Running;
+        assert_eq!(k.take_dead_space(), Some((1, s1)));
+        assert_eq!(k.take_dead_space(), None);
+    }
+
+    #[test]
+    fn threads_without_a_space_and_live_threads_are_skipped() {
+        let mut k = kernel();
+        k.threads[1].state = ThreadState::Dead;
+        assert_eq!(k.threads[1].satp, 0);
+        assert_eq!(k.take_dead_space(), None);
+        let mut k = three_threads_with_spaces();
+        k.threads[2].state = ThreadState::Blocked;
+        k.threads[1].state = ThreadState::Runnable;
+        assert_eq!(k.take_dead_space(), None);
+    }
+
+    #[test]
+    fn giving_back_spaces_does_not_disturb_scheduling() {
+        let mut k = three_threads_with_spaces();
+        ecall(&mut k, SYS_EXIT, 0);
+        let order: Vec<u32> = (0..4)
+            .map(|_| ecall(&mut k, SYS_YIELD, 0).0.next_thread_idx)
+            .collect();
+        assert_eq!(order, vec![2, 1, 2, 1]);
+        assert!(k.take_dead_space().is_some());
+        let order: Vec<u32> = (0..4)
+            .map(|_| ecall(&mut k, SYS_YIELD, 0).0.next_thread_idx)
+            .collect();
+        assert_eq!(order, vec![2, 1, 2, 1]);
+        assert!(k.invariant_holds());
     }
 }

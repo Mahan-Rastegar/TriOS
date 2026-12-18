@@ -59,6 +59,16 @@ pub struct UserSpace {
     pub satp: u64,
 }
 
+impl UserSpace {
+    /// The space a `satp` value refers to (the inverse of `satp_value`, mode and ASID aside).
+    pub const fn from_satp(satp: u64) -> Self {
+        Self {
+            root: (satp & ((1 << 44) - 1)) << 12,
+            satp,
+        }
+    }
+}
+
 /// Copy `bytes` into the frame at `pa` (zero-padding the tail) using 8-byte writes.
 fn fill_frame<M: PhysMem>(mem: &mut M, pa: u64, bytes: &[u8]) {
     for (i, chunk) in bytes.chunks(8).enumerate() {
@@ -549,6 +559,14 @@ mod tests {
         assert_eq!(s.satp >> 60, 8);
         assert_eq!((s.satp >> 44) & 0xffff, 7);
         assert_eq!((s.satp & ((1 << 44) - 1)) << 12, s.root);
+    }
+
+    #[test]
+    fn a_space_is_recovered_from_its_satp() {
+        let (mut mem, mut fa, kroot) = kernel();
+        let (bytes, _) = program();
+        let (s, _) = build_user_space_elf(&mut mem, &mut *fa, kroot, &bytes, 9).unwrap();
+        assert_eq!(UserSpace::from_satp(s.satp), s);
     }
 
     #[test]

@@ -20,6 +20,14 @@ static mut KERNEL: KernelState = KernelState::new();
 static mut FRAMES: FrameAllocator = FrameAllocator::new();
 /// What every page of RAM is for, as worked out by `rust_mem_init`. All zeros until then.
 static mut PLAN: MemoryPlan = MemoryPlan::new();
+/// Frames each thread's address space took when it was built, indexed by thread (task T3.3).
+/// When the space is given back, exactly this many frames must come back.
+static mut SPACE_COST: [u32; MAX_THREADS] = [0; MAX_THREADS];
+/// Free frames right after all threads were created (before any space was given back).
+static mut FREE_AFTER_INIT: usize = 0;
+/// How many address spaces have been given back, and how many frames they held in all.
+static mut SPACES_FREED: u32 = 0;
+static mut FRAMES_FREED: usize = 0;
 /// Root page table of the kernel's own address space (0 until `rust_paging_init`).
 static mut KERNEL_ROOT: u64 = 0;
 /// Kernel image section boundaries, saved by `rust_paging_init`.
@@ -345,6 +353,7 @@ pub unsafe extern "C" fn rust_kernel_init(
         // SAFETY: the range lies inside the kernel's read-only data, which is mapped.
         let bytes =
             core::slice::from_raw_parts(img.start as *const u8, (img.end - img.start) as usize);
+        let free_before = frames().free_count();
         let (space, entry) = match aspace::build_user_space_elf(
             &mut IdentityMem,
             frames(),
@@ -374,12 +383,14 @@ pub unsafe extern "C" fn rust_kernel_init(
             }
             spec.entry
         };
+        (*core::ptr::addr_of_mut!(SPACE_COST))[i] = (free_before - frames().free_count()) as u32;
         inits[i] = ThreadInit {
             entry,
             sp: USER_STACK_TOP,
             satp: space.satp,
         };
     }
+    *core::ptr::addr_of_mut!(FREE_AFTER_INIT) = frames().free_count();
     kprintln!(
         "[kernel] threads: {} address spaces built, {} frames free",
         specs.len(),
@@ -410,6 +421,9 @@ pub extern "C" fn rust_kernel_handle_trap(
     ktrace!("trap scause={:#x} stval={:#x} irq={}", scause, stval, irq);
 
     // SAFETY: called only from the trap path, with supervisor interrupts off.
+    unsafe { reap_dead_spaces() };
+
+    // SAFETY: as above.
     let (action, event) = unsafe { kernel().handle_trap_with_irq(scause, stval, irq, irq_data) };
 
     report(event);
@@ -427,6 +441,52 @@ pub extern "C" fn rust_kernel_handle_trap(
     ktrace!("  -> run thread {}", action.next_thread_idx);
 
     action
+}
+
+/// Give back the address spaces of threads that have died (task T3.3).
+///
+/// Runs at the start of every trap, when the hardware is using the `satp` of the thread that
+/// trapped. The core never hands out that space (`take_dead_space`), so nothing is freed that the
+/// hardware could still walk. Each space must return exactly the frames it took when it was
+/// built; anything else is a leak or a double free and is reported loudly (the test build fails).
+///
+/// # Safety
+///
+/// Called from the trap path only, with supervisor interrupts off (see `kernel()`).
+unsafe fn reap_dead_spaces() {
+    while let Some((tid, satp)) = kernel().take_dead_space() {
+        let free_before = frames().free_count();
+        let freed = aspace::destroy_user_space(
+            &mut IdentityMem,
+            frames(),
+            aspace::UserSpace::from_satp(satp),
+        );
+        let returned = frames().free_count() - free_before;
+        let expected = (*core::ptr::addr_of!(SPACE_COST))[tid] as usize;
+        *core::ptr::addr_of_mut!(SPACES_FREED) += 1;
+        *core::ptr::addr_of_mut!(FRAMES_FREED) += freed;
+        if freed != expected || returned != freed {
+            kprintln!(
+                "\n[kernel] LEAK: thread {} space took {} frames, gave back {} ({} reached the pool)",
+                tid,
+                expected,
+                freed,
+                returned
+            );
+            #[cfg(feature = "ktest")]
+            {
+                kprintln!("KTEST FAIL: address space frames not returned exactly");
+                console::poweroff(1);
+            }
+        } else {
+            kprintln!(
+                "\n[kernel] thread {} address space freed: {} frames, {} free",
+                tid,
+                freed,
+                frames().free_count()
+            );
+        }
+    }
 }
 
 /// Turn an event from the core into console output.
@@ -474,7 +534,29 @@ const KTEST_EXPECTED_DEAD_MASK: u32 = 0b111_1111_1111_1111_1010;
 /// The test program has finished: print the verdict and power QEMU off with it.
 #[cfg(feature = "ktest")]
 fn ktest_done(code: u64, dead_mask: u32) {
+    // SAFETY: called from the trap path (see `kernel()`).
+    let (freed_spaces, free_now, free_at_init, freed_frames) = unsafe {
+        (
+            *core::ptr::addr_of!(SPACES_FREED),
+            frames().free_count(),
+            *core::ptr::addr_of!(FREE_AFTER_INIT),
+            *core::ptr::addr_of!(FRAMES_FREED),
+        )
+    };
+    // Every dead thread's space must have been given back, and the pool must hold exactly
+    // what it held after boot plus what came back. The checker is alive, so at this trap every
+    // dead thread has been reaped.
     if code == 0 && dead_mask == KTEST_EXPECTED_DEAD_MASK {
+        if freed_spaces != dead_mask.count_ones() || free_now != free_at_init + freed_frames {
+            kprintln!(
+                "\nKTEST FAIL: {} spaces freed for {} dead threads; {} frames free, expected {}",
+                freed_spaces,
+                dead_mask.count_ones(),
+                free_now,
+                free_at_init + freed_frames
+            );
+            console::poweroff(1);
+        }
         kprintln!("\nKTEST PASS");
         console::poweroff(0);
     }
