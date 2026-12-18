@@ -105,11 +105,11 @@ $(BUILD_DIR)/user/ktest.elf: $(BUILD_DIR)/ktest.o user/user.ld
 	$(LD) -T user/user.ld $< -o $@
 
 # Start addresses of the test threads, in the order of user/ktest.entries, as ThreadSpec rows.
-$(BUILD_DIR)/ktest_entries.h: $(BUILD_DIR)/user/ktest.elf user/ktest.entries
+$(BUILD_DIR)/ktest_entries.h: $(BUILD_DIR)/user/ktest.elf user/ktest.entries Makefile
 	@for n in $$(grep -v "^#" user/ktest.entries); do \
 	    a=$$($(NM) $< | awk -v n=$$n '$$3 == n { print $$1 }'); \
 	    [ -n "$$a" ] || { echo "ktest_entries: symbol $$n not found in $<" >&2; exit 1; }; \
-	    echo "    { 0, 0, 0x$${a}ULL },    /* $$n */"; \
+	    echo "    { .image = 0, .entry = 0x$${a}ULL },    /* $$n */"; \
 	done > $@
 
 # The programs as read-only data of the kernel image, with start and end symbols for each.

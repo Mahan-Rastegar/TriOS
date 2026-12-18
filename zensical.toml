@@ -31,6 +31,8 @@ nav = [
     "adr/0008-interrupt-discipline.md",
     "adr/0009-no-kernel-heap.md",
     "adr/0010-kernel-address-space-layout.md",
+    "adr/0011-untyped-memory-from-region-set.md",
+    "adr/0012-fixed-priority-round-robin.md",
   ] },
   { "Specification" = [
     "spec/index.md",

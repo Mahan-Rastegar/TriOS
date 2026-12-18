@@ -44,9 +44,9 @@ static const ThreadSpec thread_specs[] = {
      * scripts/ktest.sh and the table below depend on it). */
 #include "ktest_entries.h"
 #else
-    { 0, 0, 0 },    /* ping */
-    { 1, 0, 0 },    /* pong */
-    { 2, 0, 0 },    /* bad: misbehaves on purpose, thread 2 */
+    { .image = 0, .priority = 10, .slice_ticks = 1 },    /* ping */
+    { .image = 1, .priority = 10, .slice_ticks = 1 },    /* pong */
+    { .image = 2, .priority = 10, .slice_ticks = 1 },    /* bad: misbehaves on purpose, thread 2 */
 #endif
 };
 

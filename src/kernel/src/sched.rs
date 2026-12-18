@@ -110,6 +110,12 @@ const UMODE_INITIAL_SSTATUS: u64 = 1 << 5;
 
 const TIMER_TICK_INTERVAL: u64 = 1_000_000;
 
+/// Priority of a thread that was not given one. Priorities run from 0 (lowest, the idle level)
+/// to 255 (highest), as in seL4; see ADR-0012.
+pub const DEFAULT_PRIORITY: u8 = 0;
+/// Timer ticks a thread may run before the next thread of its priority gets the CPU.
+pub const DEFAULT_SLICE_TICKS: u8 = 1;
+
 // System call numbers and error codes. `include/abi/trios_abi.h` is the shared
 // definition; a unit test checks that these constants match it.
 pub const SYS_PUTC: u64 = 1;
@@ -155,6 +161,15 @@ pub struct Thread {
     /// Value for the `satp` register while this thread runs (its address space), or 0
     /// when the thread has none of its own and runs in whatever space is active.
     pub satp: u64,
+    /// Scheduling priority, 0 (lowest) to 255 (highest). Fixed while the thread lives for now:
+    /// changing it will need a capability (Phase 4).
+    pub priority: u8,
+    /// Length of a time slice in timer ticks (at least 1) and the ticks left in the current one.
+    pub slice: u8,
+    pub slice_left: u8,
+    /// Position in the ready queue of its priority: the smaller, the earlier it runs. Only
+    /// meaningful while `Runnable`. See `KernelState::enqueue_tail`.
+    pub queued: i64,
 }
 
 impl Thread {
@@ -164,6 +179,10 @@ impl Thread {
             state: ThreadState::Inactive,
             exit_status: 0,
             satp: 0,
+            priority: DEFAULT_PRIORITY,
+            slice: DEFAULT_SLICE_TICKS,
+            slice_left: DEFAULT_SLICE_TICKS,
+            queued: 0,
         }
     }
 }
@@ -188,6 +207,11 @@ pub struct KernelState {
     pub threads: [Thread; MAX_THREADS],
     /// Index of the thread that is (or was last) running.
     pub current: usize,
+    /// Next position at the back and at the front of the ready queues. A thread that becomes
+    /// runnable gets `tail` (and `tail` grows); one that is preempted by a higher priority gets
+    /// the front (`head` shrinks), so it resumes before its peers.
+    tail: i64,
+    head: i64,
 }
 
 impl KernelState {
@@ -195,7 +219,56 @@ impl KernelState {
         Self {
             threads: [Thread::new(); MAX_THREADS],
             current: 0,
+            tail: 0,
+            head: 0,
         }
+    }
+
+    fn enqueue_tail(&mut self, i: usize) {
+        self.threads[i].queued = self.tail;
+        self.tail += 1;
+    }
+
+    fn enqueue_head(&mut self, i: usize) {
+        self.head -= 1;
+        self.threads[i].queued = self.head;
+    }
+
+    /// Set the priority of an existing thread. Returns `false` for an unused slot.
+    pub fn set_priority(&mut self, tid: usize, priority: u8) -> bool {
+        match self.threads.get_mut(tid) {
+            Some(t) if t.state != ThreadState::Inactive => {
+                t.priority = priority;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Set the time slice of an existing thread, in timer ticks (0 is taken as 1).
+    pub fn set_slice(&mut self, tid: usize, ticks: u8) -> bool {
+        match self.threads.get_mut(tid) {
+            Some(t) if t.state != ThreadState::Inactive => {
+                t.slice = ticks.max(1);
+                t.slice_left = t.slice;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Choose the thread to start first once priorities are set: the highest priority, and
+    /// among equals the lowest index. Returns its index, or `NO_THREAD`.
+    pub fn begin(&mut self) -> u32 {
+        for i in 0..MAX_THREADS {
+            if self.threads[i].state == ThreadState::Running {
+                self.threads[i].state = ThreadState::Runnable;
+            }
+            if self.threads[i].state == ThreadState::Runnable {
+                self.enqueue_tail(i);
+            }
+        }
+        self.pick_and_run()
     }
 
     /// Create one runnable user thread per entry point (at most `MAX_THREADS`)
@@ -224,37 +297,65 @@ impl KernelState {
             slot.satp = spec.satp;
             slot.state = ThreadState::Runnable;
         }
+        // Thread i is i-th in line; all have the default priority until `set_priority`.
+        for i in 0..MAX_THREADS {
+            if self.threads[i].state == ThreadState::Runnable {
+                self.enqueue_tail(i);
+            }
+        }
         self.current = 0;
-        if self.threads[0].state == ThreadState::Runnable {
-            self.threads[0].state = ThreadState::Running;
-            0
-        } else {
-            NO_THREAD
-        }
+        self.pick_and_run()
     }
 
-    /// Round-robin: the first `Runnable` thread after `current`, wrapping around.
-    /// `current` itself is considered last, so a lone runnable thread keeps running.
+    /// The thread that should run next: the highest priority among the runnable threads, and
+    /// among those the one that has waited longest (round-robin within a priority).
     fn pick_next(&self) -> Option<usize> {
-        (1..=MAX_THREADS)
-            .map(|offset| (self.current + offset) % MAX_THREADS)
-            .find(|&i| self.threads[i].state == ThreadState::Runnable)
+        (0..MAX_THREADS)
+            .filter(|&i| self.threads[i].state == ThreadState::Runnable)
+            .min_by_key(|&i| {
+                (
+                    core::cmp::Reverse(self.threads[i].priority),
+                    self.threads[i].queued,
+                )
+            })
     }
 
-    /// Give the CPU to the next runnable thread. The current thread, if it is
-    /// still `Running`, becomes `Runnable`. Returns the chosen index or `NO_THREAD`.
-    fn schedule(&mut self) -> u32 {
-        if self.threads[self.current].state == ThreadState::Running {
-            self.threads[self.current].state = ThreadState::Runnable;
-        }
+    /// Whether some runnable thread has a higher priority than the running one.
+    fn higher_priority_waiting(&self) -> bool {
+        let me = self.threads[self.current].priority;
+        self.threads
+            .iter()
+            .any(|t| t.state == ThreadState::Runnable && t.priority > me)
+    }
+
+    /// Run the best runnable thread, starting a fresh time slice for it.
+    fn pick_and_run(&mut self) -> u32 {
         match self.pick_next() {
             Some(next) => {
                 self.threads[next].state = ThreadState::Running;
+                self.threads[next].slice_left = self.threads[next].slice;
                 self.current = next;
                 next as u32
             }
             None => NO_THREAD,
         }
+    }
+
+    /// Give the CPU to the next thread. The current thread, if it is still `Running`, becomes
+    /// `Runnable` at the back of its priority's queue (its slice is over or it yielded), or at the
+    /// front when `front` is set (a higher-priority thread took the CPU: it has not used up
+    /// its turn). Returns the chosen index or `NO_THREAD`.
+    fn schedule(&mut self, front: bool) -> u32 {
+        let cur = self.current;
+        if self.threads[cur].state == ThreadState::Running {
+            self.threads[cur].state = ThreadState::Runnable;
+            if front {
+                self.enqueue_head(cur);
+            } else {
+                self.enqueue_tail(cur);
+            }
+        }
+        self.pick_and_run()
     }
 
     /// Bit `i` is set when thread `i` is `Dead`.
@@ -295,6 +396,7 @@ impl KernelState {
     ///
     /// 1. At most one thread is `Running`, and if one is, it is `current`.
     /// 2. The scheduler is work-conserving: if any thread is `Runnable`, one is `Running`.
+    /// 3. Strict priority: no `Runnable` thread has a higher priority than the `Running` one.
     pub fn invariant_holds(&self) -> bool {
         let running = self
             .threads
@@ -309,6 +411,8 @@ impl KernelState {
             && running <= 1
             && (running == 0 || self.threads[self.current].state == ThreadState::Running)
             && (!any_runnable || running == 1)
+            // 3. Strict priority: nothing runnable outranks the running thread.
+            && (running == 0 || !self.higher_priority_waiting())
     }
 
     /// Execute the system call that the current thread just made.
@@ -405,7 +509,11 @@ impl KernelState {
             self.syscall()
         } else if scause == SCAUSE_SUPERVISOR_TIMER {
             next_timer_cmp = TIMER_TICK_INTERVAL;
-            (Event::None, true)
+            // One tick of the running thread's slice is used up; when the slice is over the
+            // thread goes to the back of its queue.
+            let t = &mut self.threads[self.current];
+            t.slice_left = t.slice_left.saturating_sub(1);
+            (Event::None, t.slice_left == 0)
         } else if scause == SCAUSE_SUPERVISOR_EXTERNAL {
             // Complete every claimed interrupt, even unknown ones, or the PLIC
             // would keep it pending forever. The interrupted thread keeps running.
@@ -423,9 +531,11 @@ impl KernelState {
             (self.kill_faulting_thread(scause, stval), false)
         };
 
-        let next_thread_idx = if switch || self.threads[self.current].state != ThreadState::Running
-        {
-            self.schedule()
+        let running = self.threads[self.current].state == ThreadState::Running;
+        let next_thread_idx = if switch || !running {
+            self.schedule(false)
+        } else if self.higher_priority_waiting() {
+            self.schedule(true)
         } else {
             self.current as u32
         };
@@ -1015,5 +1125,231 @@ mod tests {
             .collect();
         assert_eq!(order, vec![2, 1, 2, 1]);
         assert!(k.invariant_holds());
+    }
+
+    // ---- fixed priorities and time slices (task T3.4) ----
+    //
+    // These are small scheduling experiments in the style of the OSTEP scheduling homework:
+    // feed the scheduler a workload of always-runnable threads, tick the clock, and count who
+    // got the CPU.
+
+    fn prio_kernel(prios: &[u8]) -> KernelState {
+        let mut k = kernel_with(prios.len());
+        for (i, &p) in prios.iter().enumerate() {
+            assert!(k.set_priority(i, p));
+        }
+        k.begin();
+        k
+    }
+
+    fn tick(k: &mut KernelState) -> u32 {
+        k.handle_trap(SCAUSE_SUPERVISOR_TIMER, 0).0.next_thread_idx
+    }
+
+    /// Run `ticks` timer ticks; returns how many ticks each thread was running at the moment the
+    /// tick arrived (that is, how much CPU time it had).
+    fn run_ticks(k: &mut KernelState, ticks: usize) -> Vec<usize> {
+        let mut got = vec![0; MAX_THREADS];
+        for _ in 0..ticks {
+            got[k.current] += 1;
+            tick(k);
+            assert!(k.invariant_holds());
+        }
+        got
+    }
+
+    #[test]
+    fn equal_priorities_share_the_cpu_equally() {
+        let mut k = prio_kernel(&[3, 3, 3]);
+        let got = run_ticks(&mut k, 300);
+        assert_eq!(&got[..3], &[100, 100, 100]);
+    }
+
+    #[test]
+    fn a_higher_priority_thread_takes_all_the_cpu_from_lower_ones() {
+        let mut k = prio_kernel(&[1, 5, 5, 0]);
+        let got = run_ticks(&mut k, 200);
+        assert_eq!(
+            &got[..4],
+            &[0, 100, 100, 0],
+            "low priorities starve while 5 is runnable"
+        );
+    }
+
+    #[test]
+    fn lower_priorities_run_when_the_higher_ones_cannot() {
+        let mut k = prio_kernel(&[1, 5, 5, 0]);
+        // Both priority-5 threads wait for something.
+        k.threads[1].state = ThreadState::Blocked;
+        k.threads[2].state = ThreadState::Dead;
+        tick(&mut k);
+        assert_eq!(k.current, 0, "priority 1 beats priority 0");
+        let got = run_ticks(&mut k, 50);
+        assert_eq!(&got[..4], &[50, 0, 0, 0]);
+        k.threads[0].state = ThreadState::Dead;
+        tick(&mut k);
+        assert_eq!(k.current, 3);
+    }
+
+    #[test]
+    fn a_longer_slice_gives_proportionally_more_ticks() {
+        let mut k = prio_kernel(&[2, 2]);
+        assert!(k.set_slice(0, 3));
+        assert!(k.set_slice(1, 1));
+        let got = run_ticks(&mut k, 400);
+        assert_eq!(&got[..2], &[300, 100], "3:1 for slices of 3 and 1 ticks");
+        // And the turns come in whole slices: 0,0,0,1,0,0,0,1,...
+        let mut k = prio_kernel(&[2, 2]);
+        k.set_slice(0, 3);
+        let order: Vec<usize> = (0..8)
+            .map(|_| {
+                let who = k.current;
+                tick(&mut k);
+                who
+            })
+            .collect();
+        assert_eq!(order, [0, 0, 0, 1, 0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn system_calls_do_not_use_up_the_slice_and_a_zero_slice_means_one() {
+        let mut k = prio_kernel(&[2, 2]);
+        k.set_slice(0, 2);
+        for _ in 0..10 {
+            ecall(&mut k, SYS_PUTC, b'x' as u64);
+            assert_eq!(k.current, 0);
+        }
+        tick(&mut k);
+        assert_eq!(k.current, 0, "one tick of two used");
+        tick(&mut k);
+        assert_eq!(k.current, 1);
+        k.set_slice(1, 0);
+        assert_eq!(k.threads[1].slice, 1);
+        assert!(!k.set_slice(MAX_THREADS - 1, 5), "unused slot");
+        assert!(!k.set_slice(MAX_THREADS, 5), "out of range");
+        assert!(!k.set_priority(MAX_THREADS - 1, 5));
+    }
+
+    #[test]
+    fn begin_starts_the_highest_priority_thread_first() {
+        let mut k = kernel_with(4);
+        k.set_priority(2, 9);
+        k.set_priority(3, 9);
+        assert_eq!(k.begin(), 2, "first of the highest priority");
+        assert_eq!(k.current, 2);
+        assert!(k.invariant_holds());
+        let mut k = kernel_with(3);
+        assert_eq!(k.begin(), 0, "all equal: the first one");
+        let mut k = KernelState::new();
+        assert_eq!(k.begin(), NO_THREAD);
+    }
+
+    #[test]
+    fn yield_hands_over_within_a_priority_but_never_downwards() {
+        let mut k = prio_kernel(&[4, 4, 1]);
+        let order: Vec<u32> = (0..6)
+            .map(|_| ecall(&mut k, SYS_YIELD, 0).0.next_thread_idx)
+            .collect();
+        assert_eq!(order, [1, 0, 1, 0, 1, 0]);
+        // Alone at its level, a yielding thread just keeps the CPU.
+        let mut k = prio_kernel(&[7, 1, 1]);
+        for _ in 0..5 {
+            assert_eq!(ecall(&mut k, SYS_YIELD, 0).0.next_thread_idx, 0);
+        }
+    }
+
+    #[test]
+    fn a_thread_that_becomes_more_important_preempts_at_the_next_trap_and_the_victim_goes_first_again(
+    ) {
+        let mut k = prio_kernel(&[1, 1, 0]);
+        assert_eq!(k.current, 0);
+        // Thread 2 is raised above the others (a stand-in for a wake-up of an important thread).
+        k.set_priority(2, 9);
+        assert_eq!(ecall(&mut k, SYS_PUTC, b'a' as u64).0.next_thread_idx, 2);
+        // When it is done, thread 0 resumes before thread 1: it was preempted, not out of turn.
+        assert_eq!(ecall(&mut k, SYS_EXIT, 0).0.next_thread_idx, 0);
+        assert_eq!(tick(&mut k), 1);
+        assert_eq!(tick(&mut k), 0);
+    }
+
+    #[test]
+    fn fifo_order_survives_a_death_and_a_new_arrival_goes_to_the_back() {
+        let mut k = prio_kernel(&[1, 1, 1, 1]);
+        let mut order = vec![];
+        for step in 0..8 {
+            order.push(k.current);
+            if step == 2 {
+                k.threads[k.current].state = ThreadState::Dead; // thread 2 dies
+            }
+            tick(&mut k);
+        }
+        assert_eq!(order, [0, 1, 2, 3, 0, 1, 3, 0]);
+    }
+
+    #[test]
+    fn the_scheduler_invariants_hold_under_random_operations() {
+        // A deterministic pseudo-random walk over ticks, yields, exits, blocking, waking and
+        // priority changes. After every step: at most one running thread, work conservation,
+        // strict priority, and nothing but the highest-priority runnable work is ever skipped.
+        let mut k = prio_kernel(&[0, 1, 2, 3, 3, 1, 0, 2]);
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut ran = [0u32; MAX_THREADS];
+        for _ in 0..30_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            match x % 11 {
+                0..=4 => {
+                    tick(&mut k);
+                }
+                5 | 6 => {
+                    ecall(&mut k, SYS_YIELD, 0);
+                }
+                7 => {
+                    // Wake a blocked thread (tail of its queue) or block a random thread.
+                    let t = (x >> 8) as usize % 8;
+                    match k.threads[t].state {
+                        ThreadState::Blocked => {
+                            k.threads[t].state = ThreadState::Runnable;
+                            k.enqueue_tail(t);
+                        }
+                        ThreadState::Runnable if t != k.current => {
+                            k.threads[t].state = ThreadState::Blocked
+                        }
+                        _ => {}
+                    }
+                    ecall(&mut k, SYS_PUTC, 0);
+                }
+                8 => {
+                    let t = (x >> 8) as usize % 8;
+                    k.set_priority(t, (x >> 16) as u8 % 4);
+                    ecall(&mut k, SYS_PUTC, 0);
+                }
+                9 => {
+                    // Keep at least two threads alive so the walk stays interesting.
+                    let alive = k.threads[..8]
+                        .iter()
+                        .filter(|t| t.state != ThreadState::Dead)
+                        .count();
+                    if alive > 2 && (x >> 8).is_multiple_of(7) {
+                        ecall(&mut k, SYS_EXIT, 0);
+                    } else {
+                        ecall(&mut k, SYS_PUTC, 0);
+                    }
+                }
+                _ => {
+                    let t = (x >> 8) as usize % 8;
+                    if k.threads[t].state == ThreadState::Runnable {
+                        k.set_slice(t, 1 + (x >> 20) as u8 % 3);
+                    }
+                    tick(&mut k);
+                }
+            }
+            assert!(k.invariant_holds());
+            if k.threads[k.current].state == ThreadState::Running {
+                ran[k.current] += 1;
+            }
+        }
+        assert!(ran.iter().filter(|&&n| n > 0).count() >= 3, "{ran:?}");
     }
 }

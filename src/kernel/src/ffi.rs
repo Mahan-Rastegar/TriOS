@@ -292,7 +292,11 @@ pub struct UserImage {
 #[derive(Copy, Clone)]
 pub struct ThreadSpec {
     pub image: u32,
-    pub reserved: u32,
+    /// Scheduling priority, 0 (lowest) to 255 (highest).
+    pub priority: u8,
+    /// Time slice in timer ticks (0 is taken as 1).
+    pub slice_ticks: u8,
+    pub reserved: u16,
     /// Start address inside the program, or 0 for the entry point named in its ELF header.
     /// A program with several threads' code in one image (the test flavour) uses this.
     pub entry: u64,
@@ -396,7 +400,14 @@ pub unsafe extern "C" fn rust_kernel_init(
         specs.len(),
         frames().free_count()
     );
-    kernel().init_threads(&inits[..specs.len()])
+    let k = kernel();
+    k.init_threads(&inits[..specs.len()]);
+    for (i, spec) in specs.iter().enumerate() {
+        k.set_priority(i, spec.priority);
+        k.set_slice(i, spec.slice_ticks);
+    }
+    // The first thread to run is the best one, not necessarily thread 0.
+    k.begin()
 }
 
 /// The `satp` value of a thread's address space (0 if it has none or the index is bad).

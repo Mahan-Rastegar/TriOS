@@ -19,17 +19,29 @@ stateDiagram-v2
     Running --> Dead: exit or killed
 ```
 
-`Blocked` exists but nothing enters it yet. `Dead` slots are not reused yet (Phase 3).
+`Blocked` exists but nothing enters it yet. `Dead` slots are not reused yet.
 
 ## Policy
 
-Round-robin. `pick_next` scans the table starting just after `current`, wrapping around,
-and returns the first `Runnable` thread. `current` is examined last, so a single runnable
-thread keeps the CPU. If no thread is runnable, the action carries `NO_THREAD` and the
-HAL halts.
+Fixed priorities with round-robin inside a priority (ADR-0012, proposed).
 
-The scheduler runs when the current thread yields, when the timer fires, and when the
-current thread is no longer `Running` (it died or blocked).
+* **Priority** is 0 (lowest) to 255 (highest), set when the thread is created (`ThreadSpec` in the boot table) and
+  fixed afterwards. The scheduler always runs a runnable thread of the highest priority present.
+* **Ready queues** are not stored: each runnable thread has a number `queued`, its position in line, taken from a
+  counter that grows each time a thread becomes runnable. Among the highest-priority runnable threads, the one with
+  the smallest number runs. A thread that ends its slice or yields goes to the back (`enqueue_tail`); a thread
+  preempted by a higher priority goes to the front (`enqueue_head`, a number below all others).
+* **Time slice**: `slice` timer ticks per thread (default 1). Only timer ticks count; system calls do not. When
+  the slice reaches zero the thread goes to the back and the next one runs. A thread that gets the CPU starts a fresh
+  slice.
+* A lone thread at the top keeps the CPU when it yields. A lower-priority thread runs only while all higher ones are
+  blocked, dead or not yet created.
+* If no thread is runnable, the action carries `NO_THREAD` and the HAL halts.
+
+The scheduler runs when the current thread yields, when its slice ends, when the current thread is no longer `Running`
+(it died or blocked), and when a thread of higher priority than the running one is runnable (checked at every trap).
+
+There is no system call to change a priority: that takes authority, so it comes with capabilities in Phase 4.
 
 ## Invariant
 
@@ -37,10 +49,23 @@ current thread is no longer `Running` (it died or blocked).
 
 1. At most one thread is `Running`, and if one is, it is `current`.
 2. If any thread is `Runnable`, then some thread is `Running` (work conserving).
+3. No `Runnable` thread has a higher priority than the `Running` one (strict priority).
 
 Consequently the scheduler never selects a thread that is `Dead`, `Blocked` or `Inactive`.
-It is checked by unit tests, including a randomized one over 200 seeds. In Phase 5 it
-becomes a Lean theorem about the extracted code.
+It is checked by unit tests, including a randomized walk over ticks, yields, exits, blocking, waking and priority
+changes, and after every trap in the test build. In Phase 5 it becomes a Lean theorem about the extracted code.
+
+The scheduling experiments in the tests are small versions of the OSTEP scheduling homework: equal priorities share
+the CPU exactly equally over 300 ticks, a priority-5 pair takes all of 200 ticks from priorities 1 and 0, slices of 3
+and 1 ticks give a 3:1 split, and a preempted thread resumes before its peers.
+
+## Dead threads and their memory
+
+When a thread exits or is killed its slot stays `Dead` (slots are not reused yet) but its address space is given
+back: `take_dead_space` hands out the `satp` of one dead thread whose space is not the one the hardware has
+loaded, and `ffi.rs` calls `destroy_user_space` at the start of the next trap. The kernel checks that exactly
+the frames the space took come back and prints `[kernel] thread N address space freed: F frames, M free`; any
+difference prints `LEAK` and fails the test build.
 
 ## Interface with the HAL
 
@@ -50,8 +75,8 @@ which saved frame to resume. The HAL never decides who runs.
 ## Faults and events
 
 A synchronous exception in user mode (anything except `ecall`) terminates the faulting
-thread and nothing else: the kernel must not be crashable by a user program. The demo thread
-`user/fault.S` does this on purpose, and the smoke test requires the kill message.
+thread and nothing else: the kernel must not be crashable by a user program. The demo program
+`user/src/bin/bad.rs` does this on purpose, and the smoke test requires the kill message.
 
 The core reports what happened as an `Event` value (`PutChar`, `UartInput`, `ThreadExited`, `ThreadKilled`,
 and `KtestDone` in the test build) instead of printing; `ffi.rs` turns events into console lines. This keeps the core free of

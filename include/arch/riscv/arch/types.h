@@ -53,9 +53,13 @@ uint64_t rust_get_thread_satp(uint32_t thread_idx);
 typedef struct {
     uint64_t start, end;   /* [start, end) */
 } UserImage;
-/* One thread to create: which image to load, and where to start (0 = the ELF entry point). */
+/* One thread to create: which image to load, its scheduling parameters, and where to start
+ * (0 = the ELF entry point). priority 0..255, 255 highest; slice_ticks 0 means 1. */
 typedef struct {
-    uint32_t image, reserved;
+    uint32_t image;
+    uint8_t  priority;
+    uint8_t  slice_ticks;
+    uint16_t reserved;
     uint64_t entry;
 } ThreadSpec;
 uint32_t rust_kernel_init(const UserImage *images, uint32_t nimages,
