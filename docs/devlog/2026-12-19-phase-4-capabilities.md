@@ -22,7 +22,7 @@ it is taken back.
 * T4.3: ADR-0015 (proposed). `SYS_UNTYPED_RETYPE` makes zeroed 4 KiB or 2 MiB frames, or smaller untyped objects, from an
   untyped capability; memory comes from a watermark and is reusable after a revoke when nothing made from it is left.
 
-* T4.4: ADR-0016 (proposed) and `docs/spec/ipc.md`. Endpoints are retyped from untyped memory (16 bytes each, at most 16).
+* T4.4: ADR-0016 (accepted) and `docs/spec/ipc.md`. Endpoints are retyped from untyped memory (16 bytes each, at most 16).
   `SYS_SEND`, `RECV`, `CALL`, `REPLY` and `REPLY_RECV` pass a label, four words and the sender's badge in registers, with no
   kernel buffer. Each thread has one implicit reply slot. Death of a client, death of a server, a server that receives
   again without replying, and the loss of the last capability to an endpoint all release the waiting threads with

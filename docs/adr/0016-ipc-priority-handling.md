@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-0016: IPC and priorities: no donation, no inheritance, fixed server priorities
 
-- **Status:** proposed (written 2026-12-19 with task T4.4; waiting for the author's decision)
+- **Status:** accepted by the author on 2026-12-19 (written the same day with task T4.4)
 - **Date:** 2026-12-19
 
 ## Context

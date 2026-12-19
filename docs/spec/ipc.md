@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Endpoint IPC (version 0)
 
-Normative. Decision record: ADR-0016 (proposed). Implementation: `src/kernel/src/ipc.rs`. System call numbers and error
+Normative. Decision record: ADR-0016 (accepted). Implementation: `src/kernel/src/ipc.rs`. System call numbers and error
 codes are in [System call ABI](syscall-abi.md) and `include/abi/trios_abi.h`.
 
 ## Endpoints

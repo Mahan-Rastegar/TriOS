@@ -22,9 +22,9 @@ decision, write a new ADR and mark the old one *superseded*.
 | [0013](0013-plan9-user-space-model.md) | Plan 9's user-space model: files, namespaces, servers and one protocol | accepted |
 | [0014](0014-capability-model.md) | Capabilities: a flat table per thread and a global derivation tree | accepted |
 | [0015](0015-retyping-untyped-memory.md) | Retyping untyped memory: a watermark per object, zeroed frames and reset on revoke | accepted |
-| [0016](0016-ipc-priority-handling.md) | IPC and priorities: no donation, no inheritance, fixed server priorities | proposed |
+| [0016](0016-ipc-priority-handling.md) | IPC and priorities: no donation, no inheritance, fixed server priorities | accepted |
 
 !!! note "About the statuses"
     ADRs 0001 to 0004 record decisions already visible in the README and the code. 0005 and 0006
     were decided by the author on 2026-12-11, and 0008, 0009 and 0010 on 2026-12-13, and 0011, 0012 and 0013
-    on 2026-12-19. 0014 and 0015 came with Phase 4 and were accepted the same day. ADR-0016 (IPC and priorities) is proposed and waits for the author.
+    on 2026-12-19. 0014 and 0015 came with Phase 4 and were accepted the same day. ADR-0016 was accepted the same day. Every ADR is now decided.
