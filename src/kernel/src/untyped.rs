@@ -119,6 +119,9 @@ pub fn carve(regions: &RegionSet, table: &mut UntypedTable) {
     }
 }
 
+/// Smallest kernel object that can be accounted for inside an untyped object (16 bytes).
+pub const MIN_OBJECT_BITS: u32 = 4;
+
 /// Largest number of untyped objects that can exist at once: the blocks from boot, and a few
 /// more made by splitting a block into smaller ones (`retype` to `Untyped`).
 pub const MAX_UT_OBJECTS: usize = MAX_UNTYPEDS + 64;
@@ -224,6 +227,20 @@ impl UntypedObjects {
         if !(MIN_UNTYPED_BITS..=MAX_UNTYPED_BITS).contains(&bits) {
             return Err(RetypeError::BadSize);
         }
+        self.alloc_any(idx, bits)
+    }
+
+    /// Like `alloc`, for the small objects the kernel keeps in its own tables (an endpoint is 16
+    /// bytes): the memory is only accounted for, so that the object has a place in the untyped
+    /// object and is released with it.
+    pub fn alloc_object(&mut self, idx: usize, bits: u32) -> Result<u64, RetypeError> {
+        if !(MIN_OBJECT_BITS..MIN_UNTYPED_BITS).contains(&bits) {
+            return Err(RetypeError::BadSize);
+        }
+        self.alloc_any(idx, bits)
+    }
+
+    fn alloc_any(&mut self, idx: usize, bits: u32) -> Result<u64, RetypeError> {
         let start = self.place(idx, bits)?;
         self.objs[idx].watermark = start + (1u64 << bits) - self.objs[idx].base;
         Ok(start)

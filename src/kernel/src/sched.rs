@@ -7,6 +7,7 @@
 //! translated to Lean (see ADR-0002 and ADR-0003).
 
 use crate::caps::{frame_base, frame_object, Cap, CapError, CapSpace, ObjectType, Rights, CSLOTS};
+use crate::ipc::{EndpointTable, ENDPOINT_BITS};
 use crate::untyped::{RetypeError, UntypedObjects, UntypedTable};
 
 #[repr(C, align(16))]
@@ -107,9 +108,9 @@ pub const MAX_THREADS: usize = if cfg!(feature = "ktest") { 24 } else { 16 };
 pub const NO_THREAD: u32 = u32::MAX;
 
 const SCAUSE_INTERRUPT_BIT: u64 = 1 << 63;
-const SCAUSE_SUPERVISOR_TIMER: u64 = SCAUSE_INTERRUPT_BIT | 5;
+pub(crate) const SCAUSE_SUPERVISOR_TIMER: u64 = SCAUSE_INTERRUPT_BIT | 5;
 const SCAUSE_SUPERVISOR_EXTERNAL: u64 = SCAUSE_INTERRUPT_BIT | 9;
-const SCAUSE_ECALL_FROM_U: u64 = 8;
+pub(crate) const SCAUSE_ECALL_FROM_U: u64 = 8;
 
 /// PLIC source number of the UART on QEMU `virt` (platform knowledge; it moves
 /// to the console driver once drivers live in user space).
@@ -162,6 +163,11 @@ pub const SYS_CAP_DELETE: u64 = 8;
 pub const SYS_CAP_REVOKE: u64 = 9;
 pub const SYS_CAP_INFO: u64 = 10;
 pub const SYS_UNTYPED_RETYPE: u64 = 11;
+pub const SYS_SEND: u64 = 12;
+pub const SYS_RECV: u64 = 13;
+pub const SYS_CALL: u64 = 14;
+pub const SYS_REPLY: u64 = 15;
+pub const SYS_REPLY_RECV: u64 = 16;
 /// Only exists when built with the `ktest` feature; otherwise it is `ERR_NOSYS`.
 pub const SYS_KTEST_DONE: u64 = 63;
 
@@ -172,6 +178,8 @@ pub const ERR_EMPTY_SLOT: u64 = 3;
 pub const ERR_SLOT_IN_USE: u64 = 4;
 pub const ERR_NO_MEMORY: u64 = 5;
 pub const ERR_NO_RIGHT: u64 = 6;
+pub const ERR_NO_REPLY: u64 = 7;
+pub const ERR_IPC_CANCELED: u64 = 8;
 
 /// Life cycle of a thread slot.
 ///
@@ -203,6 +211,14 @@ pub enum BlockReason {
     None,
     /// `SYS_SLEEP`: until the tick counter reaches `Thread::wake_at`.
     Sleep,
+    /// `SYS_SEND` to endpoint `n`, waiting for a receiver.
+    Send(u8),
+    /// `SYS_CALL` to endpoint `n`, waiting for a receiver (the reply comes after).
+    Call(u8),
+    /// `SYS_RECV` at endpoint `n`, waiting for a sender.
+    Recv(u8),
+    /// A call that has been received by thread `n`, waiting for its reply.
+    Reply(u8),
 }
 
 #[derive(Copy, Clone)]
@@ -233,6 +249,12 @@ pub struct Thread {
     pub block: BlockReason,
     /// For `BlockReason::Sleep`: the value of `KernelState::ticks` at which the thread wakes.
     pub wake_at: u64,
+    /// Arrival number at an endpoint: of two threads waiting there, the smaller goes first.
+    pub ipc_seq: u64,
+    /// The badge of the capability a blocked sender used, delivered with its message.
+    pub ipc_badge: u64,
+    /// The thread that is waiting for this one's `SYS_REPLY` (it called, and this thread received).
+    pub reply_to: Option<u8>,
 }
 
 impl Thread {
@@ -250,6 +272,9 @@ impl Thread {
             queued: 0,
             block: BlockReason::None,
             wake_at: 0,
+            ipc_seq: 0,
+            ipc_badge: 0,
+            reply_to: None,
         }
     }
 }
@@ -265,6 +290,7 @@ impl Default for Thread {
 fn cap_call(
     caps: &mut CapSpace,
     untyped: &mut UntypedObjects,
+    endpoints: &EndpointTable,
     me: usize,
     number: u64,
     a: [u64; 4],
@@ -282,7 +308,9 @@ fn cap_call(
             // When the last capability to anything carved from an untyped object is gone, the
             // object's memory is free to be handed out again.
             if let (Ok(c), Ok(_)) = (held, r) {
-                if c.kind == ObjectType::Untyped && !has_live_children(caps, untyped, c.object) {
+                if c.kind == ObjectType::Untyped
+                    && !has_live_children(caps, untyped, endpoints, c.object)
+                {
                     if let Ok(idx) = usize::try_from(c.object) {
                         untyped.reset(idx);
                     }
@@ -319,13 +347,22 @@ fn cap_call(
 
 /// Whether any capability names memory that was carved out of untyped object `idx` (a frame or a
 /// smaller untyped object inside its range).
-fn has_live_children(caps: &CapSpace, untyped: &UntypedObjects, idx: u64) -> bool {
+fn has_live_children(
+    caps: &CapSpace,
+    untyped: &UntypedObjects,
+    endpoints: &EndpointTable,
+    idx: u64,
+) -> bool {
     let Some((lo, bits)) = usize::try_from(idx).ok().and_then(|i| untyped.get(i)) else {
         return false;
     };
     let hi = lo + (1u64 << bits);
     caps.any(|c| match c.kind {
         ObjectType::Frame => (lo..hi).contains(&frame_base(c.object)),
+        ObjectType::Endpoint => usize::try_from(c.object)
+            .ok()
+            .and_then(|i| endpoints.base(i))
+            .is_some_and(|b| (lo..hi).contains(&b)),
         ObjectType::Untyped => {
             c.object != idx
                 && usize::try_from(c.object)
@@ -344,6 +381,7 @@ fn has_live_children(caps: &CapSpace, untyped: &UntypedObjects, idx: u64) -> boo
 fn retype_call(
     caps: &mut CapSpace,
     untyped: &mut UntypedObjects,
+    endpoints: &mut EndpointTable,
     me: usize,
     a: [u64; 4],
 ) -> (u64, u64, Option<(u64, u64)>) {
@@ -403,6 +441,29 @@ fn retype_call(
             ),
             Err(e) => return (fail(e), 0, None),
         },
+        4 => {
+            if bits != ENDPOINT_BITS {
+                return BAD;
+            }
+            if !endpoints.has_free() {
+                return (ERR_NO_MEMORY, 0, None);
+            }
+            match untyped.alloc_object(idx, bits) {
+                Ok(base) => {
+                    let ep = endpoints.create(base).unwrap_or(0);
+                    (
+                        Cap {
+                            kind: ObjectType::Endpoint,
+                            object: ep as u64,
+                            rights: Rights::ALL,
+                            badge: 0,
+                        },
+                        None,
+                    )
+                }
+                Err(e) => return (fail(e), 0, None),
+            }
+        }
         _ => return BAD,
     };
     // The destination was checked to be empty and the source to be an untyped capability, so
@@ -446,6 +507,9 @@ pub struct KernelState {
     pub caps: CapSpace,
     /// The untyped memory objects and how much of each has been handed out (ADR-0015).
     pub untyped: UntypedObjects,
+    /// The endpoints (ADR-0016) and the counter that orders arrivals at them.
+    pub endpoints: EndpointTable,
+    pub ipc_clock: u64,
     /// The static domain schedule (ADR-0012): `windows[..window_count]` repeated forever. With
     /// one window (the default, domain 0) there is no partitioning and nothing changes.
     windows: [DomainWindow; MAX_DOMAIN_WINDOWS],
@@ -466,6 +530,8 @@ impl KernelState {
             ticks: 0,
             caps: CapSpace::new(),
             untyped: UntypedObjects::new(),
+            endpoints: EndpointTable::new(),
+            ipc_clock: 0,
             windows: [DomainWindow {
                 domain: 0,
                 ticks: 1,
@@ -525,7 +591,7 @@ impl KernelState {
         self.domain_left = self.windows[self.window].ticks;
     }
 
-    fn enqueue_tail(&mut self, i: usize) {
+    pub(crate) fn enqueue_tail(&mut self, i: usize) {
         self.threads[i].queued = self.tail;
         self.tail += 1;
     }
@@ -763,7 +829,7 @@ impl KernelState {
     /// Mark the current thread `Dead`. The caller must reschedule afterwards.
     pub fn kill_current(&mut self) {
         self.threads[self.current].state = ThreadState::Dead;
-        self.caps.clear_space(self.current);
+        self.release_thread(self.current);
     }
 
     /// The scheduler invariant, checked in tests (and in the in-kernel test build).
@@ -772,6 +838,7 @@ impl KernelState {
     /// 2. The scheduler is work-conserving: if any thread is `Runnable`, one is `Running`.
     /// 3. Strict priority: no `Runnable` thread of the current domain has a higher priority than
     ///    the `Running` one.
+    /// 5. IPC bookkeeping is consistent (`ipc_invariant_holds`).
     /// 4. Domains: only a thread of the domain that owns the CPU runs, and work conservation
     ///    holds inside that domain (a domain with nothing to run idles for its window).
     pub fn invariant_holds(&self) -> bool {
@@ -792,6 +859,9 @@ impl KernelState {
             && (!any_runnable || running == 1)
             // 3. Strict priority: nothing runnable outranks the running thread.
             && (running == 0 || !self.higher_priority_waiting())
+            // 5. IPC: a thread waits for a reply from `s` exactly when `s` is to give one to it,
+            //    and a thread waits at an endpoint only if the endpoint exists.
+            && self.ipc_invariant_holds()
     }
 
     /// Execute the system call that the current thread just made.
@@ -807,6 +877,9 @@ impl KernelState {
 
         let number = thread.frame.x[17];
         let arg0 = thread.frame.x[10];
+        if (SYS_SEND..=SYS_REPLY_RECV).contains(&number) {
+            return self.ipc_syscall(number);
+        }
 
         let mut event = Event::None;
         let mut yield_cpu = false;
@@ -847,6 +920,7 @@ impl KernelState {
                 cap_call(
                     &mut self.caps,
                     &mut self.untyped,
+                    &self.endpoints,
                     me,
                     number,
                     [x[10], x[11], x[12], x[13]],
@@ -858,6 +932,7 @@ impl KernelState {
                 let (e, v, zero) = retype_call(
                     &mut self.caps,
                     &mut self.untyped,
+                    &mut self.endpoints,
                     me,
                     [x[10], x[11], x[12], x[13]],
                 );
@@ -879,7 +954,10 @@ impl KernelState {
         thread.frame.x[11] = value;
         if thread.state == ThreadState::Dead {
             // A dead thread holds no capabilities; what was derived from them stays valid.
-            self.caps.clear_space(self.current);
+            self.release_thread(self.current);
+        }
+        if matches!(number, SYS_CAP_DELETE | SYS_CAP_REVOKE) {
+            self.collect_endpoints();
         }
         if let Event::KtestDone { code, .. } = event {
             event = Event::KtestDone {
@@ -1211,7 +1289,7 @@ mod tests {
 
     #[test]
     fn unknown_syscalls_fail_with_nosys_and_zero_value() {
-        for number in [0, 12, 62, 64, 65, 999, u64::MAX] {
+        for number in [0, 17, 62, 64, 65, 999, u64::MAX] {
             let mut k = kernel();
             let (_, out) = ecall(&mut k, number, 7);
             assert_eq!(out, Event::None, "syscall {number}");
@@ -1850,6 +1928,13 @@ mod tests {
         assert_eq!(defined("SYS_UNTYPED_RETYPE"), SYS_UNTYPED_RETYPE);
         assert_eq!(defined("ERR_NO_MEMORY"), ERR_NO_MEMORY);
         assert_eq!(defined("ERR_NO_RIGHT"), ERR_NO_RIGHT);
+        assert_eq!(defined("ERR_NO_REPLY"), ERR_NO_REPLY);
+        assert_eq!(defined("ERR_IPC_CANCELED"), ERR_IPC_CANCELED);
+        assert_eq!(defined("SYS_SEND"), SYS_SEND);
+        assert_eq!(defined("SYS_RECV"), SYS_RECV);
+        assert_eq!(defined("SYS_CALL"), SYS_CALL);
+        assert_eq!(defined("SYS_REPLY"), SYS_REPLY);
+        assert_eq!(defined("SYS_REPLY_RECV"), SYS_REPLY_RECV);
         assert_eq!(defined("SYS_KTEST_DONE"), SYS_KTEST_DONE);
         assert_eq!(defined("ERR_OK"), ERR_OK);
         assert_eq!(defined("ERR_NOSYS"), ERR_NOSYS);

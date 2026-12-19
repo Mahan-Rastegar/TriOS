@@ -371,7 +371,10 @@ impl CapSpace {
             // A child of an untyped capability may be a frame or another untyped object (made by
             // retyping); every other child names the object its parent names.
             let carved = parent.kind == ObjectType::Untyped
-                && matches!(cap.kind, ObjectType::Frame | ObjectType::Untyped)
+                && matches!(
+                    cap.kind,
+                    ObjectType::Frame | ObjectType::Untyped | ObjectType::Endpoint
+                )
                 && cap.badge == 0;
             if !(carved || (cap.kind == parent.kind && cap.object == parent.object && badge_ok))
                 || !cap.rights.is_subset_of(parent.rights)

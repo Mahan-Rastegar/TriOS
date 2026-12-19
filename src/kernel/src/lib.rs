@@ -15,6 +15,7 @@ pub mod elf;
 #[cfg(not(test))]
 pub mod ffi;
 pub mod frames;
+pub mod ipc;
 pub mod layout;
 pub mod meminit;
 pub mod regions;

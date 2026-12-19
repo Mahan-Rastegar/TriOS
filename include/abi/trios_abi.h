@@ -20,6 +20,11 @@
 #define SYS_CAP_REVOKE 9  /* a0 = slot; removes everything derived from it       */
 #define SYS_CAP_INFO   10 /* a0 = slot; returns object type | rights << 8 in a1 */
 #define SYS_UNTYPED_RETYPE 11 /* a0 = untyped slot, a1 = kind (1 untyped, 2 frame), a2 = size bits, a3 = empty slot */
+#define SYS_SEND       12 /* a0 = endpoint slot, a1 = label, a2..a5 = words; returns at once if a receiver waits, else blocks */
+#define SYS_RECV       13 /* a0 = endpoint slot; returns a1 = label, a2..a5 = words, a6 = badge */
+#define SYS_CALL       14 /* like SYS_SEND, then waits for the reply (same result registers as SYS_RECV) */
+#define SYS_REPLY      15 /* a1 = label, a2..a5 = words; answers the caller this thread is serving */
+#define SYS_REPLY_RECV 16 /* SYS_REPLY, then SYS_RECV on endpoint slot a0 */
 
 /* Test builds only (`make ktest`): the checker reports its verdict. a0 = 0 for pass,
  * otherwise the number of the failed check. Normal builds answer ERR_NOSYS. */
@@ -37,5 +42,7 @@
 #define ERR_SLOT_IN_USE   4   /* the destination capability slot is taken        */
 #define ERR_NO_MEMORY     5   /* the untyped object has too little room left     */
 #define ERR_NO_RIGHT      6   /* the capability lacks the right the call needs   */
+#define ERR_NO_REPLY      7   /* SYS_REPLY with no caller waiting for this thread */
+#define ERR_IPC_CANCELED  8   /* the peer died or the endpoint was destroyed      */
 
 #endif

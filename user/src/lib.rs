@@ -17,6 +17,11 @@ pub const SYS_CAP_DELETE: usize = 8;
 pub const SYS_CAP_REVOKE: usize = 9;
 pub const SYS_CAP_INFO: usize = 10;
 pub const SYS_UNTYPED_RETYPE: usize = 11;
+pub const SYS_SEND: usize = 12;
+pub const SYS_RECV: usize = 13;
+pub const SYS_CALL: usize = 14;
+pub const SYS_REPLY: usize = 15;
+pub const SYS_REPLY_RECV: usize = 16;
 
 pub const ERR_OK: usize = 0;
 pub const ERR_INVALID_ARG: usize = 2;
@@ -24,6 +29,8 @@ pub const ERR_EMPTY_SLOT: usize = 3;
 pub const ERR_SLOT_IN_USE: usize = 4;
 pub const ERR_NO_MEMORY: usize = 5;
 pub const ERR_NO_RIGHT: usize = 6;
+pub const ERR_NO_REPLY: usize = 7;
+pub const ERR_IPC_CANCELED: usize = 8;
 
 /// One system call: `a7` = number, `a0` = argument; returns `(error, value)` from `a0`, `a1`.
 #[inline(always)]
@@ -86,6 +93,69 @@ pub const KIND_FRAME: usize = 2;
 /// a power of two, `dst` an empty slot. Returns the error code (0 on success).
 pub fn untyped_retype(ut: usize, kind: usize, bits: usize, dst: usize) -> usize {
     syscall4(SYS_UNTYPED_RETYPE, [ut, kind, bits, dst]).0
+}
+
+/// A message: a label and four words. The receiver also learns the badge of the capability the
+/// sender used.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Message {
+    pub label: usize,
+    pub words: [usize; 4],
+}
+
+/// What a receive returns: the error code, the message and the sender's badge.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Received {
+    pub error: usize,
+    pub msg: Message,
+    pub badge: usize,
+}
+
+/// The IPC calls are the one place where the kernel changes more than a0 and a1: a receive
+/// returns the whole message in a0 to a6.
+fn ipc(number: usize, slot: usize, m: Message) -> Received {
+    let (err, label, w0, w1, w2, w3, badge);
+    // SAFETY: `ecall` traps into the kernel, which preserves every register except a0 to a6.
+    unsafe {
+        asm!(
+            "ecall",
+            in("a7") number,
+            inlateout("a0") slot => err,
+            inlateout("a1") m.label => label,
+            inlateout("a2") m.words[0] => w0,
+            inlateout("a3") m.words[1] => w1,
+            inlateout("a4") m.words[2] => w2,
+            inlateout("a5") m.words[3] => w3,
+            lateout("a6") badge,
+            options(nostack),
+        );
+    }
+    Received { error: err, msg: Message { label, words: [w0, w1, w2, w3] }, badge }
+}
+
+/// Send `m` through the endpoint capability in `ep` and wait until a receiver has taken it.
+pub fn send(ep: usize, m: Message) -> usize {
+    ipc(SYS_SEND, ep, m).error
+}
+
+/// Wait for a message at the endpoint capability in `ep`.
+pub fn recv(ep: usize) -> Received {
+    ipc(SYS_RECV, ep, Message::default())
+}
+
+/// Send `m` and wait for the answer.
+pub fn call(ep: usize, m: Message) -> Received {
+    ipc(SYS_CALL, ep, m)
+}
+
+/// Answer the caller this thread is serving.
+pub fn reply(m: Message) -> usize {
+    ipc(SYS_REPLY, 0, m).error
+}
+
+/// Answer the caller, then wait for the next message at `ep`.
+pub fn reply_recv(ep: usize, m: Message) -> Received {
+    ipc(SYS_REPLY_RECV, ep, m)
 }
 
 /// Object type (low 8 bits) and rights (next 8 bits) of the capability in `slot`, or the error code.
