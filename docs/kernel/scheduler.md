@@ -24,7 +24,7 @@ interrupt waits arrive in Phase 4. `Dead` slots are not reused yet.
 
 ## Policy
 
-Fixed priorities with round-robin inside a priority, inside static time partitions (ADR-0012, proposed).
+Fixed priorities with round-robin inside a priority, inside static time partitions (ADR-0012, accepted).
 
 * **Priority** is 0 (lowest) to 255 (highest), set when the thread is created (`ThreadSpec` in the boot table) and
   fixed afterwards. The scheduler always runs a runnable thread of the highest priority present.

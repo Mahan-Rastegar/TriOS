@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-0012: Fixed priorities with round-robin inside a priority
 
-- **Status:** proposed (written with task T3.4; not accepted until the author says so)
+- **Status:** accepted by the author on 2026-12-19, including the domain schedule and maximum controlled priority added the same day (written 2026-12-18 with task T3.4)
 - **Date:** 2026-12-18
 
 ## Context
