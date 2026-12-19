@@ -6,7 +6,8 @@
 //! carried out by the C HAL. Keep it that way: this is the part that will be
 //! translated to Lean (see ADR-0002 and ADR-0003).
 
-use crate::caps::{Cap, CapError, CapSpace, ObjectType, Rights, CSLOTS};
+use crate::caps::{frame_base, frame_object, Cap, CapError, CapSpace, ObjectType, Rights, CSLOTS};
+use crate::untyped::{RetypeError, UntypedObjects, UntypedTable};
 
 #[repr(C, align(16))]
 #[derive(Copy, Clone)]
@@ -57,6 +58,12 @@ pub enum Event {
     KtestDone {
         code: u64,
         dead_mask: u32,
+    },
+    /// Fill this physical memory with zeros: a frame has just been made from untyped memory, and
+    /// whatever was in it before must not be readable (`SYS_UNTYPED_RETYPE`).
+    ZeroMemory {
+        base: u64,
+        len: u64,
     },
     /// A thread called `SYS_EXIT`.
     ThreadExited {
@@ -154,6 +161,7 @@ pub const SYS_CAP_MINT: u64 = 7;
 pub const SYS_CAP_DELETE: u64 = 8;
 pub const SYS_CAP_REVOKE: u64 = 9;
 pub const SYS_CAP_INFO: u64 = 10;
+pub const SYS_UNTYPED_RETYPE: u64 = 11;
 /// Only exists when built with the `ktest` feature; otherwise it is `ERR_NOSYS`.
 pub const SYS_KTEST_DONE: u64 = 63;
 
@@ -162,6 +170,8 @@ pub const ERR_NOSYS: u64 = 1;
 pub const ERR_INVALID_ARG: u64 = 2;
 pub const ERR_EMPTY_SLOT: u64 = 3;
 pub const ERR_SLOT_IN_USE: u64 = 4;
+pub const ERR_NO_MEMORY: u64 = 5;
+pub const ERR_NO_RIGHT: u64 = 6;
 
 /// Life cycle of a thread slot.
 ///
@@ -252,19 +262,34 @@ impl Default for Thread {
 
 /// The error code and value that a capability system call returns (ADR-0014). All slot numbers
 /// refer to the caller's own table.
-fn cap_call(caps: &mut CapSpace, me: usize, number: u64, a: [u64; 4]) -> (u64, u64) {
+fn cap_call(
+    caps: &mut CapSpace,
+    untyped: &mut UntypedObjects,
+    me: usize,
+    number: u64,
+    a: [u64; 4],
+) -> (u64, u64) {
     let slot = |v: u64| usize::try_from(v).ok().filter(|&s| s < CSLOTS);
-    let code = |e: CapError| match e {
-        CapError::OutOfRange | CapError::BadBadge => ERR_INVALID_ARG,
-        CapError::EmptySlot => ERR_EMPTY_SLOT,
-        CapError::SlotInUse => ERR_SLOT_IN_USE,
-    };
+    let code = cap_code;
     let Some(first) = slot(a[0]) else {
         return (ERR_INVALID_ARG, 0);
     };
     let result = match number {
         SYS_CAP_DELETE => caps.delete(me, first).map(|_| 0),
-        SYS_CAP_REVOKE => caps.revoke(me, first).map(|_| 0),
+        SYS_CAP_REVOKE => {
+            let held = caps.lookup(me, first);
+            let r = caps.revoke(me, first).map(|_| 0);
+            // When the last capability to anything carved from an untyped object is gone, the
+            // object's memory is free to be handed out again.
+            if let (Ok(c), Ok(_)) = (held, r) {
+                if c.kind == ObjectType::Untyped && !has_live_children(caps, untyped, c.object) {
+                    if let Ok(idx) = usize::try_from(c.object) {
+                        untyped.reset(idx);
+                    }
+                }
+            }
+            r
+        }
         SYS_CAP_INFO => caps
             .lookup(me, first)
             .map(|c| u64::from(c.kind as u8) | (u64::from(c.rights.0) << 8)),
@@ -292,6 +317,110 @@ fn cap_call(caps: &mut CapSpace, me: usize, number: u64, a: [u64; 4]) -> (u64, u
     }
 }
 
+/// Whether any capability names memory that was carved out of untyped object `idx` (a frame or a
+/// smaller untyped object inside its range).
+fn has_live_children(caps: &CapSpace, untyped: &UntypedObjects, idx: u64) -> bool {
+    let Some((lo, bits)) = usize::try_from(idx).ok().and_then(|i| untyped.get(i)) else {
+        return false;
+    };
+    let hi = lo + (1u64 << bits);
+    caps.any(|c| match c.kind {
+        ObjectType::Frame => (lo..hi).contains(&frame_base(c.object)),
+        ObjectType::Untyped => {
+            c.object != idx
+                && usize::try_from(c.object)
+                    .ok()
+                    .and_then(|i| untyped.get(i))
+                    .is_some_and(|(b, n)| b >= lo && b + (1u64 << n) <= hi)
+        }
+        _ => false,
+    })
+}
+
+/// `SYS_UNTYPED_RETYPE` (ADR-0015): `a0` = slot of an untyped capability with the `WRITE` right,
+/// `a1` = kind of the new object (`Untyped` 1 or `Frame` 2), `a2` = its size as a power of two
+/// (frames: 12 or 21), `a3` = an empty slot for the new capability. The new capability is a child
+/// of the untyped one. A frame is returned with the range to fill with zeros.
+fn retype_call(
+    caps: &mut CapSpace,
+    untyped: &mut UntypedObjects,
+    me: usize,
+    a: [u64; 4],
+) -> (u64, u64, Option<(u64, u64)>) {
+    const BAD: (u64, u64, Option<(u64, u64)>) = (ERR_INVALID_ARG, 0, None);
+    let slot = |v: u64| usize::try_from(v).ok().filter(|&s| s < CSLOTS);
+    let (Some(src), Some(dst)) = (slot(a[0]), slot(a[3])) else {
+        return BAD;
+    };
+    let Ok(bits) = u32::try_from(a[2]) else {
+        return BAD;
+    };
+    let ut = match caps.lookup(me, src) {
+        Ok(c) if c.kind == ObjectType::Untyped => c,
+        Ok(_) => return BAD,
+        Err(e) => return (cap_code(e), 0, None),
+    };
+    if ut.rights.and(Rights::WRITE) != Rights::WRITE {
+        return (ERR_NO_RIGHT, 0, None);
+    }
+    if caps.lookup(me, dst).is_ok() {
+        return (ERR_SLOT_IN_USE, 0, None);
+    }
+    let Ok(idx) = usize::try_from(ut.object) else {
+        return BAD;
+    };
+    let fail = |e: RetypeError| match e {
+        RetypeError::NoMemory => ERR_NO_MEMORY,
+        RetypeError::NoObject | RetypeError::BadSize => ERR_INVALID_ARG,
+    };
+    let (new, zero) = match a[1] {
+        2 => {
+            if bits != 12 && bits != 21 {
+                return BAD;
+            }
+            match untyped.alloc(idx, bits) {
+                Ok(base) => (
+                    Cap {
+                        kind: ObjectType::Frame,
+                        object: frame_object(base, bits),
+                        rights: Rights(Rights::READ.0 | Rights::WRITE.0),
+                        badge: 0,
+                    },
+                    Some((base, 1u64 << bits)),
+                ),
+                Err(e) => return (fail(e), 0, None),
+            }
+        }
+        1 => match untyped.split(idx, bits) {
+            Ok((child, _)) => (
+                Cap {
+                    kind: ObjectType::Untyped,
+                    object: child as u64,
+                    rights: Rights::ALL,
+                    badge: 0,
+                },
+                None,
+            ),
+            Err(e) => return (fail(e), 0, None),
+        },
+        _ => return BAD,
+    };
+    // The destination was checked to be empty and the source to be an untyped capability, so
+    // this cannot fail; if it somehow did, the memory would stay unusable, never handed out twice.
+    match caps.insert_child((me, src), (me, dst), new) {
+        Ok(()) => (ERR_OK, 0, zero),
+        Err(e) => (cap_code(e), 0, None),
+    }
+}
+
+fn cap_code(e: CapError) -> u64 {
+    match e {
+        CapError::OutOfRange | CapError::BadBadge => ERR_INVALID_ARG,
+        CapError::EmptySlot => ERR_EMPTY_SLOT,
+        CapError::SlotInUse => ERR_SLOT_IN_USE,
+    }
+}
+
 /// How to start one thread: where it begins, its initial stack pointer and address space.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct ThreadInit {
@@ -315,6 +444,8 @@ pub struct KernelState {
     pub ticks: u64,
     /// The capability tables of all threads (ADR-0014).
     pub caps: CapSpace,
+    /// The untyped memory objects and how much of each has been handed out (ADR-0015).
+    pub untyped: UntypedObjects,
     /// The static domain schedule (ADR-0012): `windows[..window_count]` repeated forever. With
     /// one window (the default, domain 0) there is no partitioning and nothing changes.
     windows: [DomainWindow; MAX_DOMAIN_WINDOWS],
@@ -334,6 +465,7 @@ impl KernelState {
             head: 0,
             ticks: 0,
             caps: CapSpace::new(),
+            untyped: UntypedObjects::new(),
             windows: [DomainWindow {
                 domain: 0,
                 ticks: 1,
@@ -363,6 +495,13 @@ impl KernelState {
         self.domain = windows[0].domain;
         self.domain_left = windows[0].ticks;
         Ok(())
+    }
+
+    /// Record the untyped blocks from boot as objects `0..n`. Call after `init_threads` (which
+    /// starts the state afresh). No thread is given a capability to them here: the root task gets
+    /// them in T4.8, and until then only kernel code can do so (`caps.insert_root`).
+    pub fn load_untyped(&mut self, table: &UntypedTable) -> usize {
+        self.untyped.load(table)
     }
 
     /// Put an existing thread into a domain.
@@ -705,7 +844,27 @@ impl KernelState {
             SYS_CAP_COPY | SYS_CAP_MINT | SYS_CAP_DELETE | SYS_CAP_REVOKE | SYS_CAP_INFO => {
                 let me = self.current;
                 let x = &thread.frame.x;
-                cap_call(&mut self.caps, me, number, [x[10], x[11], x[12], x[13]])
+                cap_call(
+                    &mut self.caps,
+                    &mut self.untyped,
+                    me,
+                    number,
+                    [x[10], x[11], x[12], x[13]],
+                )
+            }
+            SYS_UNTYPED_RETYPE => {
+                let me = self.current;
+                let x = &thread.frame.x;
+                let (e, v, zero) = retype_call(
+                    &mut self.caps,
+                    &mut self.untyped,
+                    me,
+                    [x[10], x[11], x[12], x[13]],
+                );
+                if let Some((base, len)) = zero {
+                    event = Event::ZeroMemory { base, len };
+                }
+                (e, v)
             }
             SYS_KTEST_DONE if cfg!(feature = "ktest") => {
                 event = Event::KtestDone {
@@ -1052,7 +1211,7 @@ mod tests {
 
     #[test]
     fn unknown_syscalls_fail_with_nosys_and_zero_value() {
-        for number in [0, 11, 62, 64, 65, 999, u64::MAX] {
+        for number in [0, 12, 62, 64, 65, 999, u64::MAX] {
             let mut k = kernel();
             let (_, out) = ecall(&mut k, number, 7);
             assert_eq!(out, Event::None, "syscall {number}");
@@ -1341,6 +1500,295 @@ mod tests {
         assert!(k.caps.invariant_holds());
     }
 
+    // ---- retyping untyped memory (task T4.3) ----
+
+    /// A kernel with one thread that holds an untyped capability to a 1 MiB block in slot 1.
+    fn kernel_with_untyped() -> KernelState {
+        let mut k = kernel();
+        let mut t = UntypedTable::new();
+        crate::untyped::carve(
+            &{
+                let mut r = crate::regions::RegionSet::new();
+                r.insert(0x8100_0000, 0x8110_0000).unwrap();
+                r
+            },
+            &mut t,
+        );
+        assert_eq!(k.load_untyped(&t), 1);
+        let cur = k.current;
+        k.caps
+            .insert_root(
+                cur,
+                1,
+                Cap {
+                    kind: ObjectType::Untyped,
+                    object: 0,
+                    rights: Rights::ALL,
+                    badge: 0,
+                },
+            )
+            .unwrap();
+        k
+    }
+
+    fn retype(k: &mut KernelState, ut: u64, kind: u64, bits: u64, dst: u64) -> (u64, u64) {
+        cap_ecall(k, SYS_UNTYPED_RETYPE, [ut, kind, bits, dst])
+    }
+
+    #[test]
+    fn retype_makes_a_zeroed_frame_capability_below_the_untyped_one() {
+        let mut k = kernel_with_untyped();
+        let cur = k.current;
+        k.threads[cur].frame.x[17] = SYS_UNTYPED_RETYPE;
+        k.threads[cur].frame.x[10..14].copy_from_slice(&[1, 2, 12, 2]);
+        let (_, event) = k.handle_trap(SCAUSE_ECALL_FROM_U, 0);
+        assert_eq!(
+            event,
+            Event::ZeroMemory {
+                base: 0x8100_0000,
+                len: 4096
+            }
+        );
+        assert_eq!(k.threads[cur].frame.x[10], ERR_OK);
+        let c = k.caps.lookup(cur, 2).unwrap();
+        assert_eq!(c.kind, ObjectType::Frame);
+        assert_eq!(crate::caps::frame_base(c.object), 0x8100_0000);
+        assert_eq!(crate::caps::frame_bits(c.object), 12);
+        assert_eq!(c.rights, Rights(3), "read and write, not grant");
+        assert!(k.caps.invariant_holds() && k.untyped.invariant_holds());
+        // The next frame is the next page.
+        retype(&mut k, 1, 2, 12, 3);
+        assert_eq!(
+            crate::caps::frame_base(k.caps.lookup(cur, 3).unwrap().object),
+            0x8100_1000
+        );
+    }
+
+    #[test]
+    fn a_two_mebibyte_frame_is_not_available_in_a_one_mebibyte_block() {
+        let mut k = kernel_with_untyped();
+        assert_eq!(retype(&mut k, 1, 2, 21, 2), (ERR_NO_MEMORY, 0));
+        assert_eq!(k.caps.lookup(k.current, 2), Err(CapError::EmptySlot));
+        assert_eq!(k.untyped.watermark(0), Some(0), "nothing was taken");
+    }
+
+    #[test]
+    fn retype_refuses_bad_arguments_and_changes_nothing() {
+        let mut k = kernel_with_untyped();
+        let before = k.caps.count();
+        assert_eq!(
+            retype(&mut k, 1, 2, 13, 2),
+            (ERR_INVALID_ARG, 0),
+            "frame sizes are 12 and 21"
+        );
+        assert_eq!(
+            retype(&mut k, 1, 3, 12, 2),
+            (ERR_INVALID_ARG, 0),
+            "unknown kind"
+        );
+        assert_eq!(retype(&mut k, 1, 0, 12, 2), (ERR_INVALID_ARG, 0));
+        assert_eq!(retype(&mut k, 1, 2, u64::MAX, 2), (ERR_INVALID_ARG, 0));
+        assert_eq!(
+            retype(&mut k, 1, 2, 12, CSLOTS as u64),
+            (ERR_INVALID_ARG, 0)
+        );
+        assert_eq!(
+            retype(&mut k, CSLOTS as u64, 2, 12, 2),
+            (ERR_INVALID_ARG, 0)
+        );
+        assert_eq!(
+            retype(&mut k, 0, 2, 12, 2),
+            (ERR_INVALID_ARG, 0),
+            "slot 0 is a thread, not untyped"
+        );
+        assert_eq!(retype(&mut k, 5, 2, 12, 2), (ERR_EMPTY_SLOT, 0));
+        assert_eq!(retype(&mut k, 1, 2, 12, 1), (ERR_SLOT_IN_USE, 0));
+        assert_eq!(
+            retype(&mut k, 1, 1, 20, 2),
+            (ERR_INVALID_ARG, 0),
+            "a split must be smaller"
+        );
+        assert_eq!(k.untyped.watermark(0), Some(0));
+        assert_eq!(k.caps.count(), before, "no capability was made");
+    }
+
+    #[test]
+    fn retype_needs_the_write_right_on_the_untyped_capability() {
+        let mut k = kernel_with_untyped();
+        assert_eq!(cap_ecall(&mut k, SYS_CAP_COPY, [1, 4, 1, 0]), (ERR_OK, 0)); // read only
+        assert_eq!(retype(&mut k, 4, 2, 12, 5), (ERR_NO_RIGHT, 0));
+        assert_eq!(cap_ecall(&mut k, SYS_CAP_COPY, [1, 6, 2, 0]), (ERR_OK, 0)); // write only
+        assert_eq!(retype(&mut k, 6, 2, 12, 5), (ERR_OK, 0));
+        // The frame cannot have more rights than the capability it came from.
+        let c = k.caps.lookup(k.current, 5).unwrap();
+        assert_eq!(c.rights, Rights::WRITE);
+    }
+
+    #[test]
+    fn splitting_an_untyped_object_gives_an_untyped_capability_for_the_smaller_one() {
+        let mut k = kernel_with_untyped();
+        let cur = k.current;
+        assert_eq!(retype(&mut k, 1, 1, 16, 2), (ERR_OK, 0));
+        let c = k.caps.lookup(cur, 2).unwrap();
+        assert_eq!((c.kind, c.object), (ObjectType::Untyped, 1));
+        assert_eq!(k.untyped.get(1), Some((0x8100_0000, 16)));
+        // Frames cut from the child lie inside it, and the parent's next block lies after it.
+        assert_eq!(retype(&mut k, 2, 2, 12, 3), (ERR_OK, 0));
+        assert_eq!(
+            crate::caps::frame_base(k.caps.lookup(cur, 3).unwrap().object),
+            0x8100_0000
+        );
+        assert_eq!(retype(&mut k, 1, 2, 12, 4), (ERR_OK, 0));
+        assert_eq!(
+            crate::caps::frame_base(k.caps.lookup(cur, 4).unwrap().object),
+            0x8101_0000
+        );
+        assert!(k.caps.invariant_holds() && k.untyped.invariant_holds());
+    }
+
+    #[test]
+    fn revoking_the_untyped_capability_frees_its_memory_for_reuse() {
+        let mut k = kernel_with_untyped();
+        let cur = k.current;
+        retype(&mut k, 1, 2, 12, 2);
+        retype(&mut k, 1, 1, 16, 3);
+        assert_eq!(cap_ecall(&mut k, SYS_CAP_REVOKE, [1, 0, 0, 0]), (ERR_OK, 0));
+        assert_eq!(k.caps.lookup(cur, 2), Err(CapError::EmptySlot));
+        assert_eq!(k.caps.lookup(cur, 3), Err(CapError::EmptySlot));
+        assert_eq!(k.untyped.watermark(0), Some(0));
+        assert_eq!(k.untyped.get(1), None, "the split object is gone");
+        // The same address is handed out again, after the frame was revoked.
+        retype(&mut k, 1, 2, 12, 2);
+        assert_eq!(
+            crate::caps::frame_base(k.caps.lookup(cur, 2).unwrap().object),
+            0x8100_0000
+        );
+    }
+
+    #[test]
+    fn memory_is_not_reused_while_a_frame_from_another_capability_to_the_object_exists() {
+        let mut k = kernel_with_untyped();
+        let cur = k.current;
+        // Two independent root capabilities for the same untyped object. Only the kernel can make
+        // them: a copy would be a child of slot 1 and be revoked with it.
+        k.caps
+            .insert_root(
+                cur,
+                7,
+                Cap {
+                    kind: ObjectType::Untyped,
+                    object: 0,
+                    rights: Rights::ALL,
+                    badge: 0,
+                },
+            )
+            .unwrap();
+        retype(&mut k, 7, 2, 12, 2); // a frame, a child of the capability in slot 7
+                                     // Revoking slot 1 removes only slot 1's own descendants. The frame below slot 7 lives on,
+                                     // so the memory must not be handed out again.
+        assert_eq!(cap_ecall(&mut k, SYS_CAP_REVOKE, [1, 0, 0, 0]), (ERR_OK, 0));
+        assert!(k.caps.lookup(cur, 2).is_ok());
+        assert_ne!(k.untyped.watermark(0), Some(0), "still in use");
+        retype(&mut k, 1, 2, 12, 3);
+        let a = crate::caps::frame_base(k.caps.lookup(cur, 2).unwrap().object);
+        let b = crate::caps::frame_base(k.caps.lookup(cur, 3).unwrap().object);
+        assert_ne!(a, b, "two live frames never share memory");
+    }
+
+    #[test]
+    fn a_split_object_whose_capability_survives_blocks_a_reset() {
+        let mut k = kernel_with_untyped();
+        let cur = k.current;
+        k.caps
+            .insert_root(
+                cur,
+                7,
+                Cap {
+                    kind: ObjectType::Untyped,
+                    object: 0,
+                    rights: Rights::ALL,
+                    badge: 0,
+                },
+            )
+            .unwrap();
+        retype(&mut k, 7, 1, 16, 2); // a child untyped object in slot 2, below slot 7
+        assert_eq!(cap_ecall(&mut k, SYS_CAP_REVOKE, [1, 0, 0, 0]), (ERR_OK, 0));
+        assert_eq!(
+            k.untyped.get(1),
+            Some((0x8100_0000, 16)),
+            "the child object is still there"
+        );
+        assert!(k.caps.lookup(cur, 2).is_ok());
+        assert_eq!(
+            k.untyped.watermark(0),
+            Some(0x1_0000),
+            "its memory stays taken"
+        );
+    }
+
+    #[test]
+    fn retyped_memory_never_overlaps_over_a_random_run() {
+        let mut k = kernel_with_untyped();
+        let cur = k.current;
+        let mut x = 0x1234_5678_9abc_def1u64;
+        let mut ok = 0;
+        for _ in 0..20_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let slot = 2 + (x >> 8) % 6;
+            match x % 5 {
+                0 | 1 => {
+                    let r = retype(&mut k, 1, 2, 12, slot);
+                    if r.0 == ERR_OK {
+                        ok += 1;
+                    }
+                }
+                2 => {
+                    retype(&mut k, 1, 1, 12 + (x >> 20) % 6, slot);
+                }
+                3 => {
+                    cap_ecall(&mut k, SYS_CAP_DELETE, [slot, 0, 0, 0]);
+                }
+                _ => {
+                    cap_ecall(&mut k, SYS_CAP_REVOKE, [1, 0, 0, 0]);
+                }
+            }
+            assert!(k.caps.invariant_holds() && k.untyped.invariant_holds());
+            // No two live frame capabilities share a page.
+            let mut pages: Vec<u64> = Vec::new();
+            for s in 0..CSLOTS {
+                if let Ok(c) = k.caps.lookup(cur, s) {
+                    if c.kind == ObjectType::Frame {
+                        let b = crate::caps::frame_base(c.object);
+                        assert!(!pages.contains(&b), "frame {b:#x} handed out twice");
+                        pages.push(b);
+                    }
+                }
+            }
+        }
+        assert!(ok > 50, "{ok}");
+    }
+
+    #[test]
+    fn retype_changes_only_a0_and_a1() {
+        let mut k = kernel_with_untyped();
+        let cur = k.current;
+        for (i, r) in k.threads[cur].frame.x.iter_mut().enumerate() {
+            *r = 0x3333_0000 + i as u64;
+        }
+        k.threads[cur].frame.x[10..14].copy_from_slice(&[1, 2, 12, 2]);
+        let before = k.threads[cur].frame;
+        k.threads[cur].frame.x[17] = SYS_UNTYPED_RETYPE;
+        k.handle_trap(SCAUSE_ECALL_FROM_U, 0);
+        let after = k.threads[cur].frame;
+        for i in 0..32 {
+            if ![10, 11, 17].contains(&i) {
+                assert_eq!(after.x[i], before.x[i], "x{i}");
+            }
+        }
+    }
+
     #[test]
     fn dead_mask_lists_dead_threads() {
         let mut k = kernel_with(4);
@@ -1399,6 +1847,9 @@ mod tests {
         assert_eq!(defined("SYS_CAP_INFO"), SYS_CAP_INFO);
         assert_eq!(defined("ERR_EMPTY_SLOT"), ERR_EMPTY_SLOT);
         assert_eq!(defined("ERR_SLOT_IN_USE"), ERR_SLOT_IN_USE);
+        assert_eq!(defined("SYS_UNTYPED_RETYPE"), SYS_UNTYPED_RETYPE);
+        assert_eq!(defined("ERR_NO_MEMORY"), ERR_NO_MEMORY);
+        assert_eq!(defined("ERR_NO_RIGHT"), ERR_NO_RIGHT);
         assert_eq!(defined("SYS_KTEST_DONE"), SYS_KTEST_DONE);
         assert_eq!(defined("ERR_OK"), ERR_OK);
         assert_eq!(defined("ERR_NOSYS"), ERR_NOSYS);

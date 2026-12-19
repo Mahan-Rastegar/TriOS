@@ -16,11 +16,14 @@ pub const SYS_CAP_MINT: usize = 7;
 pub const SYS_CAP_DELETE: usize = 8;
 pub const SYS_CAP_REVOKE: usize = 9;
 pub const SYS_CAP_INFO: usize = 10;
+pub const SYS_UNTYPED_RETYPE: usize = 11;
 
 pub const ERR_OK: usize = 0;
 pub const ERR_INVALID_ARG: usize = 2;
 pub const ERR_EMPTY_SLOT: usize = 3;
 pub const ERR_SLOT_IN_USE: usize = 4;
+pub const ERR_NO_MEMORY: usize = 5;
+pub const ERR_NO_RIGHT: usize = 6;
 
 /// One system call: `a7` = number, `a0` = argument; returns `(error, value)` from `a0`, `a1`.
 #[inline(always)]
@@ -72,6 +75,17 @@ pub fn cap_delete(slot: usize) -> usize {
 /// Remove every capability derived from the one in `slot`.
 pub fn cap_revoke(slot: usize) -> usize {
     syscall(SYS_CAP_REVOKE, slot).0
+}
+
+/// Kinds of object `untyped_retype` can make.
+pub const KIND_UNTYPED: usize = 1;
+pub const KIND_FRAME: usize = 2;
+
+/// Cut a new object out of the untyped memory in `ut` (a slot with the `WRITE` right): `kind` is
+/// `KIND_UNTYPED` (smaller untyped memory) or `KIND_FRAME` (2^12 or 2^21 bytes, zeroed), `bits` its size as
+/// a power of two, `dst` an empty slot. Returns the error code (0 on success).
+pub fn untyped_retype(ut: usize, kind: usize, bits: usize, dst: usize) -> usize {
+    syscall4(SYS_UNTYPED_RETYPE, [ut, kind, bits, dst]).0
 }
 
 /// Object type (low 8 bits) and rights (next 8 bits) of the capability in `slot`, or the error code.

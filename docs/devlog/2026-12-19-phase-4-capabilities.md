@@ -19,6 +19,9 @@ it is taken back.
   gaps (the last slot of a table was never cleared in tests, and a cycle of equal capabilities was not tested).
 * A failed copy must leave nothing behind: `mint` checks the badge before it writes the destination.
 
-**Not done yet:** T4.3 (untyped memory, retyping), T4.4 to T4.8 (IPC, notifications, fault forwarding, root task).
-The capability system calls have no end-to-end test on the real image; the host tests cover them, and the production
+* T4.3: ADR-0015 (proposed). `SYS_UNTYPED_RETYPE` makes zeroed 4 KiB or 2 MiB frames, or smaller untyped objects, from an
+  untyped capability; memory comes from a watermark and is reusable after a revoke when nothing made from it is left.
+
+**Not done yet:** T4.4 to T4.8 (IPC, notifications, fault forwarding, root task), mapping frames, retyping to threads.
+The capability and retype system calls have no end-to-end test on the real image; the host tests cover them, and the production
 user programs do not call them yet.

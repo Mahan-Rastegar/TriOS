@@ -39,6 +39,22 @@ impl ObjectType {
     }
 }
 
+/// The `object` of a `Frame` capability: the physical address of the first byte, which is a multiple
+/// of the frame's size and so of 4096, with the size as a power of two in the low 12 bits.
+pub const fn frame_object(base: u64, bits: u32) -> u64 {
+    base | bits as u64
+}
+
+/// The physical address a `Frame` capability's `object` stands for.
+pub const fn frame_base(object: u64) -> u64 {
+    object & !0xFFF
+}
+
+/// The size of a `Frame` capability as a power of two.
+pub const fn frame_bits(object: u64) -> u32 {
+    (object & 0xFFF) as u32
+}
+
 /// A set of rights, as bits.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct Rights(pub u8);
@@ -201,6 +217,41 @@ impl CapSpace {
         Ok(())
     }
 
+    /// Put a capability for something carved out of an untyped object into an empty slot, as a
+    /// child of the untyped capability in `src`. Only the kernel does this (`retype`). The new
+    /// capability names another object, so it cannot come from `copy`; it gets the rights of the
+    /// untyped capability that are also in `cap.rights`.
+    pub fn insert_child(
+        &mut self,
+        src: (usize, usize),
+        dst: (usize, usize),
+        cap: Cap,
+    ) -> Result<(), CapError> {
+        let s = Self::index(src.0, src.1)?;
+        let d = Self::index(dst.0, dst.1)?;
+        let parent = self.slots[s].cap.ok_or(CapError::EmptySlot)?;
+        if self.slots[d].cap.is_some() {
+            return Err(CapError::SlotInUse);
+        }
+        if parent.kind != ObjectType::Untyped {
+            return Err(CapError::OutOfRange);
+        }
+        self.slots[d] = Slot {
+            cap: Some(Cap {
+                rights: cap.rights.and(parent.rights),
+                badge: 0,
+                ..cap
+            }),
+            parent: s as u16,
+        };
+        Ok(())
+    }
+
+    /// Whether any capability in any table satisfies `f`.
+    pub fn any(&self, f: impl Fn(&Cap) -> bool) -> bool {
+        self.slots.iter().filter_map(|s| s.cap.as_ref()).any(f)
+    }
+
     /// Move a capability to an empty slot, keeping everything about it: rights, badge, its
     /// place in the derivation tree (its children now point at the new slot).
     pub fn move_cap(&mut self, src: (usize, usize), dst: (usize, usize)) -> Result<(), CapError> {
@@ -317,10 +368,13 @@ impl CapSpace {
                 return false;
             };
             let badge_ok = cap.badge == parent.badge || (parent.badge == 0 && cap.kind.badgeable());
-            if cap.kind != parent.kind
-                || cap.object != parent.object
+            // A child of an untyped capability may be a frame or another untyped object (made by
+            // retyping); every other child names the object its parent names.
+            let carved = parent.kind == ObjectType::Untyped
+                && matches!(cap.kind, ObjectType::Frame | ObjectType::Untyped)
+                && cap.badge == 0;
+            if !(carved || (cap.kind == parent.kind && cap.object == parent.object && badge_ok))
                 || !cap.rights.is_subset_of(parent.rights)
-                || !badge_ok
             {
                 return false;
             }
@@ -619,6 +673,107 @@ mod tests {
         c.clear_space(2);
         assert_eq!(c.count(), 1, "only the other thread's capability remains");
         assert!(c.lookup(3, 0).is_ok());
+    }
+
+    fn untyped_cap(object: u64) -> Cap {
+        Cap {
+            kind: ObjectType::Untyped,
+            object,
+            rights: Rights::ALL,
+            badge: 0,
+        }
+    }
+
+    fn frame_cap(base: u64, bits: u32, rights: Rights) -> Cap {
+        Cap {
+            kind: ObjectType::Frame,
+            object: frame_object(base, bits),
+            rights,
+            badge: 0,
+        }
+    }
+
+    #[test]
+    fn frame_objects_carry_address_and_size() {
+        let o = frame_object(0x8123_4000, 12);
+        assert_eq!((frame_base(o), frame_bits(o)), (0x8123_4000, 12));
+        let o = frame_object(0x8020_0000, 21);
+        assert_eq!((frame_base(o), frame_bits(o)), (0x8020_0000, 21));
+    }
+
+    #[test]
+    fn insert_child_makes_a_child_that_revoke_removes() {
+        let mut c = CapSpace::new();
+        c.insert_root(0, 1, untyped_cap(0)).unwrap();
+        c.insert_child((0, 1), (0, 2), frame_cap(0x8000_0000, 12, Rights(3)))
+            .unwrap();
+        assert!(c.invariant_holds());
+        assert_eq!(c.lookup(0, 2).unwrap().kind, ObjectType::Frame);
+        c.insert_child((0, 1), (3, 0), untyped_cap(5)).unwrap();
+        assert!(c.invariant_holds());
+        c.revoke(0, 1).unwrap();
+        assert_eq!(c.count(), 1, "only the untyped capability remains");
+    }
+
+    #[test]
+    fn insert_child_cannot_raise_rights_and_only_works_below_an_untyped_capability() {
+        let mut c = CapSpace::new();
+        let mut ut = untyped_cap(0);
+        ut.rights = Rights::WRITE;
+        c.insert_root(0, 1, ut).unwrap();
+        c.insert_child((0, 1), (0, 2), frame_cap(0x8000_0000, 12, Rights::ALL))
+            .unwrap();
+        assert_eq!(c.lookup(0, 2).unwrap().rights, Rights::WRITE);
+        // Not below an endpoint, an empty slot or into a used slot.
+        c.insert_root(0, 3, ep(1)).unwrap();
+        assert_eq!(
+            c.insert_child((0, 3), (0, 4), frame_cap(0x8000_0000, 12, Rights::ALL)),
+            Err(CapError::OutOfRange)
+        );
+        assert_eq!(
+            c.insert_child((0, 7), (0, 4), frame_cap(0x8000_0000, 12, Rights::ALL)),
+            Err(CapError::EmptySlot)
+        );
+        assert_eq!(
+            c.insert_child((0, 1), (0, 2), frame_cap(0x8000_0000, 12, Rights::ALL)),
+            Err(CapError::SlotInUse)
+        );
+        assert_eq!(
+            c.insert_child((0, 1), (0, CSLOTS), frame_cap(0x8000_0000, 12, Rights::ALL)),
+            Err(CapError::OutOfRange)
+        );
+        assert!(c.invariant_holds());
+    }
+
+    #[test]
+    fn the_invariant_allows_carved_children_only_below_an_untyped_capability() {
+        let mut c = CapSpace::new();
+        c.insert_root(0, 1, untyped_cap(0)).unwrap();
+        c.insert_child((0, 1), (0, 2), frame_cap(0x8000_0000, 12, Rights(3)))
+            .unwrap();
+        assert!(c.invariant_holds());
+        // A frame below an endpoint (or below a frame) names another object: not allowed.
+        c.insert_root(0, 3, ep(1)).unwrap();
+        c.slots[2].parent = 3;
+        assert!(!c.invariant_holds());
+        // Nor may a carved child carry a badge.
+        c.slots[2].parent = 1;
+        c.slots[2].cap.as_mut().unwrap().badge = 9;
+        assert!(!c.invariant_holds());
+        // Nor have more rights than the untyped capability.
+        c.slots[2].cap.as_mut().unwrap().badge = 0;
+        c.slots[1].cap.as_mut().unwrap().rights = Rights::READ;
+        assert!(!c.invariant_holds());
+    }
+
+    #[test]
+    fn any_finds_a_capability_by_what_it_names() {
+        let mut c = space_with_endpoint();
+        assert!(c.any(|x| x.kind == ObjectType::Endpoint));
+        assert!(!c.any(|x| x.kind == ObjectType::Frame));
+        c.insert_root(2, 2, frame_cap(0x8000_0000, 12, Rights(3)))
+            .unwrap();
+        assert!(c.any(|x| x.kind == ObjectType::Frame));
     }
 
     #[test]

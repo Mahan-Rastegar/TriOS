@@ -71,7 +71,15 @@ Rules: parents are used slots and the chain of parents ends at a root; a child h
 subset of its rights and an allowed badge; an empty slot has no parent; a dead thread's slots are empty. Specification:
 [Capabilities](../spec/capabilities.md). Checked by `CapSpace::invariant_holds` in the random-walk tests.
 
+## Untyped object (`untyped::UntypedObjects`)
+
+`MAX_UT_OBJECTS` = 320 entries, each `(base, bits, watermark, used, child)`. The first entries are the boot blocks of
+ADR-0011, in address order; later entries are made by splitting. Rules: a used entry is aligned to its size, within
+2^12 to 2^38 bytes and inside the identity map; its watermark does not exceed its size; memory is only handed out above
+the watermark. Specification: [Capabilities](../spec/capabilities.md), ADR-0015. Checked by `UntypedObjects::invariant_holds`
+in the random tests.
+
 ## What is missing
 
-Endpoints and notifications (T4.4, T4.6), untyped capabilities and retyping (T4.3), CNodes if the flat table is outgrown,
+Endpoints and notifications (T4.4, T4.6), retyping to threads and other objects, mapping frames, CNodes if the flat table is outgrown,
 and the root task's initial capabilities (T4.8). This page grows one section per object when they exist.

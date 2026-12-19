@@ -39,12 +39,30 @@ The tree spans all tables, so a child may live in another thread's table (after 
 
 When a thread exits or is killed, every slot of its table is deleted in the sense above.
 
+## Untyped memory and frames (ADR-0015)
+
+An `Untyped` capability's `object` is an index into the kernel's table of untyped objects (base address, size as a power
+of two, and how much has been handed out, the *watermark*). A `Frame` capability's `object` is the physical address of the
+frame with its size in the low 12 bits (`base | bits`).
+
+`SYS_UNTYPED_RETYPE` (11): `a0` = slot of an untyped capability that has the `WRITE` right; `a1` = kind (1 untyped, 2 frame);
+`a2` = size as a power of two (frames: 12 or 21; untyped: 12 up to one less than the parent's); `a3` = an empty slot.
+
+* The new capability is a child of the untyped one and has its rights (frames: at most read and write).
+* The memory comes from the watermark, aligned to its size. If it does not fit, `ERR_NO_MEMORY`, and nothing changes.
+* A frame is zeroed before the thread runs again.
+* `ERR_NO_RIGHT` if the untyped capability has no `WRITE` right; `ERR_INVALID_ARG` for a slot out of range, a capability
+  that is not untyped, an unknown kind or a size that is not allowed; `ERR_EMPTY_SLOT`, `ERR_SLOT_IN_USE` as before.
+* `SYS_CAP_REVOKE` on an untyped capability, when nothing made from the object is left afterwards, resets the watermark
+  to 0: the memory can be handed out again. Until then no byte is handed out twice.
+
 ## Rules that always hold (checked by `CapSpace::invariant_holds`)
 
 1. A used slot's parent is a used slot, other than itself, or there is no parent.
 2. Following parents always ends (no cycles).
-3. A child has the same kind and object as its parent, a subset of its rights, and either the parent's badge or (if
-   the parent had none and the kind is badgeable) a new one.
+3. A child has a subset of its parent's rights and either the same kind, object and badge as its parent (or a new badge if
+   the parent had none and the kind is badgeable), or it is a frame or untyped capability made by retyping below an
+   untyped capability, with no badge.
 4. An empty slot has no parent.
 
 From these: **rights never increase** along any path of the tree, a badge never changes once set, and no operation leaves
@@ -68,5 +86,5 @@ A failed call changes nothing.
 ## Not specified yet
 
 * What a capability to an `Endpoint` lets one do (T4.4), and how capabilities travel in messages (T4.5).
-* `Untyped` capabilities and creating objects from them (T4.3). Until then the only objects are threads.
+* Creating threads, endpoints and notifications from untyped memory (T4.4, T4.6), and mapping frames (a later task).
 * Destroying an object when its last capability goes.

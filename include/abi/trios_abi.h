@@ -19,6 +19,7 @@
 #define SYS_CAP_DELETE 8  /* a0 = slot                                           */
 #define SYS_CAP_REVOKE 9  /* a0 = slot; removes everything derived from it       */
 #define SYS_CAP_INFO   10 /* a0 = slot; returns object type | rights << 8 in a1 */
+#define SYS_UNTYPED_RETYPE 11 /* a0 = untyped slot, a1 = kind (1 untyped, 2 frame), a2 = size bits, a3 = empty slot */
 
 /* Test builds only (`make ktest`): the checker reports its verdict. a0 = 0 for pass,
  * otherwise the number of the failed check. Normal builds answer ERR_NOSYS. */
@@ -34,5 +35,7 @@
 #define ERR_INVALID_ARG   2   /* an argument is out of range                     */
 #define ERR_EMPTY_SLOT    3   /* the capability slot holds nothing               */
 #define ERR_SLOT_IN_USE   4   /* the destination capability slot is taken        */
+#define ERR_NO_MEMORY     5   /* the untyped object has too little room left     */
+#define ERR_NO_RIGHT      6   /* the capability lacks the right the call needs   */
 
 #endif

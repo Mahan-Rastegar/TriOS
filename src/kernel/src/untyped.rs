@@ -8,7 +8,7 @@
 //! start address is aligned for, needs at most about two blocks per power of two spanned. A
 //! 64 GiB machine needs a few dozen entries, where one bit per 4 KiB page would need 2 MiB.
 //!
-//! Nothing in the kernel touches this memory. The table is what a later phase hands to the
+//! Nothing in the kernel touches this memory until it is retyped (`UntypedObjects`, below). The table is what a later phase hands to the
 //! first user task (the root task) as the right to carve kernel objects and mappings out of it
 //! (ADR-0009, ADR-0011).
 
@@ -116,6 +116,182 @@ pub fn carve(regions: &RegionSet, table: &mut UntypedTable) {
             table.push(start, bits);
             start += 1 << bits;
         }
+    }
+}
+
+/// Largest number of untyped objects that can exist at once: the blocks from boot, and a few
+/// more made by splitting a block into smaller ones (`retype` to `Untyped`).
+pub const MAX_UT_OBJECTS: usize = MAX_UNTYPEDS + 64;
+
+/// Why a retype was refused.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum RetypeError {
+    /// No such untyped object.
+    NoObject,
+    /// The size is not allowed for this kind of object.
+    BadSize,
+    /// The object has too little room left, or the table of objects is full.
+    NoMemory,
+}
+
+#[derive(Copy, Clone)]
+struct UtObject {
+    base: u64,
+    bits: u8,
+    /// Bytes of the block handed out so far, counted from `base` (seL4's "free index").
+    watermark: u64,
+    used: bool,
+    /// Made by splitting another object (and so can be released again), not a block from boot.
+    child: bool,
+}
+
+const UT_EMPTY: UtObject = UtObject {
+    base: 0,
+    bits: 0,
+    watermark: 0,
+    used: false,
+    child: false,
+};
+
+/// The untyped objects the kernel knows about, and how much of each has been handed out.
+///
+/// Memory is given out by moving a watermark up, as in seL4: a request is aligned to its own
+/// size and placed at or above the watermark, so memory is never handed out twice. The
+/// watermark goes back to 0 only when no capability to anything carved from the block exists
+/// any more (`reset`); the caller decides that, because it is the one who sees the capabilities.
+pub struct UntypedObjects {
+    objs: [UtObject; MAX_UT_OBJECTS],
+}
+
+impl UntypedObjects {
+    pub const fn new() -> Self {
+        Self {
+            objs: [UT_EMPTY; MAX_UT_OBJECTS],
+        }
+    }
+
+    /// Replace the contents with the blocks of the boot table (objects `0..n`, in order).
+    pub fn load(&mut self, table: &UntypedTable) -> usize {
+        *self = Self::new();
+        for (o, b) in self.objs.iter_mut().zip(table.blocks()) {
+            *o = UtObject {
+                base: b.base,
+                bits: b.bits,
+                watermark: 0,
+                used: true,
+                child: false,
+            };
+        }
+        table.blocks().len().min(MAX_UT_OBJECTS)
+    }
+
+    /// Base address and size (as a power of two) of an object.
+    pub fn get(&self, idx: usize) -> Option<(u64, u8)> {
+        self.objs
+            .get(idx)
+            .filter(|o| o.used)
+            .map(|o| (o.base, o.bits))
+    }
+
+    /// Bytes of the object handed out so far.
+    pub fn watermark(&self, idx: usize) -> Option<u64> {
+        self.objs.get(idx).filter(|o| o.used).map(|o| o.watermark)
+    }
+
+    /// Where a block of `1 << bits` bytes would go in object `idx`, if it fits.
+    fn place(&self, idx: usize, bits: u32) -> Result<u64, RetypeError> {
+        let o = self
+            .objs
+            .get(idx)
+            .filter(|o| o.used)
+            .ok_or(RetypeError::NoObject)?;
+        let size = 1u64 << bits;
+        let start = o
+            .base
+            .checked_add(o.watermark)
+            .and_then(|a| a.checked_add(size - 1))
+            .ok_or(RetypeError::NoMemory)?
+            & !(size - 1);
+        let end = start.checked_add(size).ok_or(RetypeError::NoMemory)?;
+        if end > o.base + (1u64 << o.bits) {
+            return Err(RetypeError::NoMemory);
+        }
+        Ok(start)
+    }
+
+    /// Take `1 << bits` bytes, aligned to that size, from object `idx`. Returns the address.
+    pub fn alloc(&mut self, idx: usize, bits: u32) -> Result<u64, RetypeError> {
+        if !(MIN_UNTYPED_BITS..=MAX_UNTYPED_BITS).contains(&bits) {
+            return Err(RetypeError::BadSize);
+        }
+        let start = self.place(idx, bits)?;
+        self.objs[idx].watermark = start + (1u64 << bits) - self.objs[idx].base;
+        Ok(start)
+    }
+
+    /// Split off a new untyped object of `1 << bits` bytes from object `idx` and return its
+    /// index and base. The new object is strictly smaller than its parent.
+    pub fn split(&mut self, idx: usize, bits: u32) -> Result<(usize, u64), RetypeError> {
+        let parent_bits = u32::from(
+            self.objs
+                .get(idx)
+                .filter(|o| o.used)
+                .ok_or(RetypeError::NoObject)?
+                .bits,
+        );
+        if bits >= parent_bits {
+            return Err(RetypeError::BadSize);
+        }
+        if !(MIN_UNTYPED_BITS..=MAX_UNTYPED_BITS).contains(&bits) {
+            return Err(RetypeError::BadSize);
+        }
+        let free = self
+            .objs
+            .iter()
+            .position(|o| !o.used)
+            .ok_or(RetypeError::NoMemory)?;
+        let base = self.alloc(idx, bits)?;
+        self.objs[free] = UtObject {
+            base,
+            bits: bits as u8,
+            watermark: 0,
+            used: true,
+            child: true,
+        };
+        Ok((free, base))
+    }
+
+    /// Give all of object `idx` back: its watermark returns to 0 and every object split from it
+    /// (inside its address range) disappears. Only call this when no capability to any of
+    /// them is left.
+    pub fn reset(&mut self, idx: usize) {
+        let Some((lo, bits)) = self.get(idx) else {
+            return;
+        };
+        let hi = lo + (1u64 << bits);
+        for (i, o) in self.objs.iter_mut().enumerate() {
+            if i != idx && o.used && o.child && o.base >= lo && o.base + (1u64 << o.bits) <= hi {
+                *o = UT_EMPTY;
+            }
+        }
+        self.objs[idx].watermark = 0;
+    }
+
+    /// Rules that must hold (checked in tests): every used object is aligned to its size and
+    /// inside Sv39's identity map; its watermark does not exceed its size.
+    pub fn invariant_holds(&self) -> bool {
+        self.objs.iter().all(|o| {
+            !o.used
+                || ((MIN_UNTYPED_BITS..=MAX_UNTYPED_BITS).contains(&u32::from(o.bits))
+                    && o.base & ((1u64 << o.bits) - 1) == 0
+                    && o.watermark <= 1u64 << o.bits)
+        })
+    }
+}
+
+impl Default for UntypedObjects {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -279,5 +455,141 @@ mod tests {
         let mut table = UntypedTable::new();
         carve(&set, &mut table);
         assert_exact_partition(&set, &table);
+    }
+
+    fn objects_with(blocks: &[(u64, u32)]) -> UntypedObjects {
+        let mut t = UntypedTable::new();
+        for &(b, n) in blocks {
+            t.push(b, n);
+        }
+        let mut o = UntypedObjects::new();
+        assert_eq!(o.load(&t), blocks.len());
+        o
+    }
+
+    #[test]
+    fn alloc_moves_the_watermark_and_aligns_to_the_size() {
+        let mut o = objects_with(&[(0x8000_0000, 20)]);
+        assert_eq!(o.alloc(0, 12), Ok(0x8000_0000));
+        assert_eq!(o.watermark(0), Some(0x1000));
+        // A bigger block is aligned up, wasting the gap.
+        assert_eq!(o.alloc(0, 16), Ok(0x8001_0000));
+        assert_eq!(o.watermark(0), Some(0x2_0000));
+        assert_eq!(o.alloc(0, 12), Ok(0x8002_0000));
+        assert!(o.invariant_holds());
+    }
+
+    #[test]
+    fn alloc_never_hands_out_memory_twice_and_refuses_when_full() {
+        let mut o = objects_with(&[(0x8000_0000, 14)]); // 16 KiB
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            seen.push(o.alloc(0, 12).unwrap());
+        }
+        assert_eq!(seen, [0x8000_0000, 0x8000_1000, 0x8000_2000, 0x8000_3000]);
+        assert_eq!(o.alloc(0, 12), Err(RetypeError::NoMemory));
+        assert_eq!(o.alloc(0, 14), Err(RetypeError::NoMemory));
+        assert_eq!(o.watermark(0), Some(0x4000), "a refusal changes nothing");
+    }
+
+    #[test]
+    fn a_request_that_is_too_big_is_refused_even_on_an_empty_object() {
+        let mut o = objects_with(&[(0x8000_0000, 14)]);
+        assert_eq!(o.alloc(0, 15), Err(RetypeError::NoMemory));
+        assert_eq!(o.alloc(0, 11), Err(RetypeError::BadSize));
+        assert_eq!(o.alloc(0, 39), Err(RetypeError::BadSize));
+        assert_eq!(o.alloc(1, 12), Err(RetypeError::NoObject));
+        assert_eq!(o.alloc(MAX_UT_OBJECTS, 12), Err(RetypeError::NoObject));
+    }
+
+    #[test]
+    fn split_makes_a_smaller_object_inside_the_parent() {
+        let mut o = objects_with(&[(0x8000_0000, 20)]);
+        let (c, base) = o.split(0, 16).unwrap();
+        assert_eq!((c, base), (1, 0x8000_0000));
+        assert_eq!(o.get(1), Some((0x8000_0000, 16)));
+        assert_eq!(o.watermark(0), Some(0x1_0000));
+        let (c2, base2) = o.split(0, 16).unwrap();
+        assert_eq!((c2, base2), (2, 0x8001_0000));
+        // Same size or bigger is not a split.
+        assert_eq!(o.split(0, 20), Err(RetypeError::BadSize));
+        assert_eq!(o.split(1, 16), Err(RetypeError::BadSize));
+        // A child can be split again.
+        let (c3, base3) = o.split(1, 12).unwrap();
+        assert_eq!((c3, base3), (3, 0x8000_0000));
+        assert!(o.invariant_holds());
+    }
+
+    #[test]
+    fn split_refuses_when_the_object_table_is_full_and_changes_nothing() {
+        let mut o = objects_with(&[(0x8000_0000, 30)]);
+        for _ in 0..MAX_UT_OBJECTS - 1 {
+            o.split(0, 12).unwrap();
+        }
+        let mark = o.watermark(0);
+        assert_eq!(o.split(0, 12), Err(RetypeError::NoMemory));
+        assert_eq!(
+            o.watermark(0),
+            mark,
+            "no memory was taken by the failed split"
+        );
+    }
+
+    #[test]
+    fn reset_gives_the_memory_back_and_removes_the_children() {
+        let mut o = objects_with(&[(0x8000_0000, 20), (0x9000_0000, 20)]);
+        let (c, _) = o.split(0, 16).unwrap();
+        o.alloc(1, 12).unwrap();
+        o.reset(0);
+        assert_eq!(o.watermark(0), Some(0));
+        assert_eq!(o.get(c), None, "the child object is gone");
+        assert_eq!(o.watermark(1), Some(0x1000), "other objects are untouched");
+        assert_eq!(
+            o.alloc(0, 12),
+            Ok(0x8000_0000),
+            "the memory is available again"
+        );
+        // A block from boot is never removed by a reset of another.
+        o.reset(1);
+        assert_eq!(o.get(0), Some((0x8000_0000, 20)));
+        o.reset(MAX_UT_OBJECTS); // out of range: nothing happens
+    }
+
+    #[test]
+    fn reset_never_removes_a_block_from_boot_even_one_inside_the_range() {
+        // Not something `carve` produces, but the rule must not depend on it.
+        let mut o = objects_with(&[(0x8000_0000, 20), (0x8000_0000, 16)]);
+        o.reset(0);
+        assert_eq!(o.get(1), Some((0x8000_0000, 16)));
+    }
+
+    #[test]
+    fn a_new_child_reuses_a_freed_object_number() {
+        let mut o = objects_with(&[(0x8000_0000, 20)]);
+        let (c, _) = o.split(0, 16).unwrap();
+        o.reset(0);
+        let (c2, base) = o.split(0, 16).unwrap();
+        assert_eq!((c, c2, base), (1, 1, 0x8000_0000));
+    }
+
+    #[test]
+    fn random_allocation_never_overlaps() {
+        let mut o = objects_with(&[(0x8000_0000, 24), (0xA000_0000, 22)]);
+        let mut rng = XorShift(77);
+        let mut got: Vec<(u64, u64)> = Vec::new();
+        for _ in 0..2000 {
+            let idx = (rng.next() % 2) as usize;
+            let bits = 12 + (rng.next() % 6) as u32;
+            if let Ok(b) = o.alloc(idx, bits) {
+                let r = (b, b + (1u64 << bits));
+                assert!(
+                    got.iter().all(|&(lo, hi)| r.1 <= lo || r.0 >= hi),
+                    "{r:x?} overlaps"
+                );
+                got.push(r);
+            }
+            assert!(o.invariant_holds());
+        }
+        assert!(got.len() > 20);
     }
 }

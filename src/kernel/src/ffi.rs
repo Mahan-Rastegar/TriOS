@@ -402,6 +402,8 @@ pub unsafe extern "C" fn rust_kernel_init(
     );
     let k = kernel();
     k.init_threads(&inits[..specs.len()]);
+    // The untyped blocks are known to the core as objects; no thread holds a capability to them yet.
+    k.load_untyped(&(*core::ptr::addr_of!(PLAN)).untyped);
     for (i, spec) in specs.iter().enumerate() {
         k.set_priority(i, spec.priority);
         k.set_slice(i, spec.slice_ticks);
@@ -504,6 +506,12 @@ unsafe fn reap_dead_spaces() {
 fn report(event: Event) {
     match event {
         Event::None => {}
+        Event::ZeroMemory { base, len } => {
+            // SAFETY: the core only asks for ranges it took from an untyped block, and untyped blocks
+            // lie in usable RAM, which the kernel maps read-write at its own address (ADR-0010, ADR-0011).
+            // No kernel object lives there: the plan removed the image, the pool and the device tree.
+            unsafe { core::ptr::write_bytes(base as *mut u8, 0, len as usize) };
+        }
         Event::PutChar(byte) => console::putc(byte),
         Event::KtestDone { code, dead_mask } => ktest_done(code, dead_mask),
         Event::UartInput(byte) => {
