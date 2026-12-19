@@ -34,10 +34,12 @@ nav = [
     "adr/0011-untyped-memory-from-region-set.md",
     "adr/0012-fixed-priority-round-robin.md",
     "adr/0013-plan9-user-space-model.md",
+    "adr/0014-capability-model.md",
   ] },
   { "Specification" = [
     "spec/index.md",
     "spec/syscall-abi.md",
+    "spec/capabilities.md",
   ] },
   { "Kernel" = [
     "kernel/index.md",

@@ -6,7 +6,7 @@ Normative documents: what the kernel promises.
 | Document | Status |
 |---|---|
 | [System call ABI](syscall-abi.md) | version 0 (Phase 1) |
-| Capabilities | planned, Phase 4 |
+| [Capabilities](capabilities.md) | proposed, ADR-0014 (Phase 4) |
 | IPC | planned, Phase 4 |
 | Boot protocol | planned, Phase 4 |
 | Memory model | planned, Phase 4 (with untyped memory); until then see [memory management](../kernel/memory.md) and [ADR-0011](../adr/0011-untyped-memory-from-region-set.md) |
