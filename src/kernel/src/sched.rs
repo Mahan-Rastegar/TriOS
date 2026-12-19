@@ -115,6 +115,30 @@ const TIMER_TICK_INTERVAL: u64 = 1_000_000;
 pub const DEFAULT_PRIORITY: u8 = 0;
 /// Timer ticks a thread may run before the next thread of its priority gets the CPU.
 pub const DEFAULT_SLICE_TICKS: u8 = 1;
+/// Number of scheduling domains (time partitions), numbered `0..NUM_DOMAINS`; see ADR-0012.
+pub const NUM_DOMAINS: usize = 4;
+/// Longest domain schedule: how many windows one round of the schedule may have.
+pub const MAX_DOMAIN_WINDOWS: usize = 8;
+/// Highest priority a thread may set, unless it was given less: its maximum controlled priority.
+pub const DEFAULT_MCP: u8 = 255;
+
+/// Why a scheduling change was refused.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum SchedError {
+    /// The thread slot is unused, or out of range.
+    NoThread,
+    /// The caller's maximum controlled priority is below the value asked for.
+    NotPermitted,
+    /// A domain number or a window of the schedule is out of range.
+    BadArgument,
+}
+
+/// One window of the static domain schedule: the domain that owns the CPU, and for how many ticks.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct DomainWindow {
+    pub domain: u8,
+    pub ticks: u8,
+}
 
 // System call numbers and error codes. `include/abi/trios_abi.h` is the shared
 // definition; a unit test checks that these constants match it.
@@ -174,6 +198,12 @@ pub struct Thread {
     /// Scheduling priority, 0 (lowest) to 255 (highest). Fixed while the thread lives for now:
     /// changing it will need a capability (Phase 4).
     pub priority: u8,
+    /// Maximum controlled priority (seL4's MCP): the highest priority this thread may give to
+    /// any thread, itself included, through `set_priority_as`.
+    pub mcp: u8,
+    /// The scheduling domain (time partition) the thread belongs to. It only runs while the
+    /// domain schedule has the CPU in its domain.
+    pub domain: u8,
     /// Length of a time slice in timer ticks (at least 1) and the ticks left in the current one.
     pub slice: u8,
     pub slice_left: u8,
@@ -194,6 +224,8 @@ impl Thread {
             exit_status: 0,
             satp: 0,
             priority: DEFAULT_PRIORITY,
+            mcp: DEFAULT_MCP,
+            domain: 0,
             slice: DEFAULT_SLICE_TICKS,
             slice_left: DEFAULT_SLICE_TICKS,
             queued: 0,
@@ -230,6 +262,14 @@ pub struct KernelState {
     head: i64,
     /// Timer ticks since boot (the kernel's clock; `SYS_SLEEP` counts in these).
     pub ticks: u64,
+    /// The static domain schedule (ADR-0012): `windows[..window_count]` repeated forever. With
+    /// one window (the default, domain 0) there is no partitioning and nothing changes.
+    windows: [DomainWindow; MAX_DOMAIN_WINDOWS],
+    window_count: usize,
+    /// Index of the window in force, the domain that owns the CPU, and the ticks left in it.
+    window: usize,
+    pub domain: u8,
+    domain_left: u8,
 }
 
 impl KernelState {
@@ -240,7 +280,56 @@ impl KernelState {
             tail: 0,
             head: 0,
             ticks: 0,
+            windows: [DomainWindow {
+                domain: 0,
+                ticks: 1,
+            }; MAX_DOMAIN_WINDOWS],
+            window_count: 1,
+            window: 0,
+            domain: 0,
+            domain_left: 1,
         }
+    }
+
+    /// Install the static domain schedule: the windows run in order, forever, starting with the
+    /// first. At least one window; every domain below `NUM_DOMAINS`; every window at least one tick.
+    /// Done at boot (changing the schedule will need a capability, as in seL4).
+    pub fn set_domain_schedule(&mut self, windows: &[DomainWindow]) -> Result<(), SchedError> {
+        if windows.is_empty()
+            || windows.len() > MAX_DOMAIN_WINDOWS
+            || windows
+                .iter()
+                .any(|w| w.ticks == 0 || usize::from(w.domain) >= NUM_DOMAINS)
+        {
+            return Err(SchedError::BadArgument);
+        }
+        self.windows[..windows.len()].copy_from_slice(windows);
+        self.window_count = windows.len();
+        self.window = 0;
+        self.domain = windows[0].domain;
+        self.domain_left = windows[0].ticks;
+        Ok(())
+    }
+
+    /// Put an existing thread into a domain.
+    pub fn set_domain(&mut self, tid: usize, domain: u8) -> Result<(), SchedError> {
+        if usize::from(domain) >= NUM_DOMAINS {
+            return Err(SchedError::BadArgument);
+        }
+        match self.threads.get_mut(tid) {
+            Some(t) if t.state != ThreadState::Inactive => {
+                t.domain = domain;
+                Ok(())
+            }
+            _ => Err(SchedError::NoThread),
+        }
+    }
+
+    /// The window of the domain schedule is over: the next window's domain gets the CPU.
+    fn next_domain_window(&mut self) {
+        self.window = (self.window + 1) % self.window_count;
+        self.domain = self.windows[self.window].domain;
+        self.domain_left = self.windows[self.window].ticks;
     }
 
     fn enqueue_tail(&mut self, i: usize) {
@@ -278,6 +367,47 @@ impl KernelState {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// Set a thread's priority on behalf of thread `caller`, the way a system call will in
+    /// Phase 4: allowed only up to the caller's maximum controlled priority (seL4's rule).
+    pub fn set_priority_as(
+        &mut self,
+        caller: usize,
+        tid: usize,
+        priority: u8,
+    ) -> Result<(), SchedError> {
+        let mcp = match self.threads.get(caller) {
+            Some(t) if t.state != ThreadState::Inactive => t.mcp,
+            _ => return Err(SchedError::NoThread),
+        };
+        if priority > mcp {
+            return Err(SchedError::NotPermitted);
+        }
+        if self.set_priority(tid, priority) {
+            Ok(())
+        } else {
+            Err(SchedError::NoThread)
+        }
+    }
+
+    /// Set the maximum controlled priority of a thread on behalf of `caller`; it cannot exceed
+    /// the caller's own, so authority over priorities can only shrink down a chain of threads.
+    pub fn set_mcp_as(&mut self, caller: usize, tid: usize, mcp: u8) -> Result<(), SchedError> {
+        let own = match self.threads.get(caller) {
+            Some(t) if t.state != ThreadState::Inactive => t.mcp,
+            _ => return Err(SchedError::NoThread),
+        };
+        if mcp > own {
+            return Err(SchedError::NotPermitted);
+        }
+        match self.threads.get_mut(tid) {
+            Some(t) if t.state != ThreadState::Inactive => {
+                t.mcp = mcp;
+                Ok(())
+            }
+            _ => Err(SchedError::NoThread),
         }
     }
 
@@ -347,7 +477,10 @@ impl KernelState {
     /// among those the one that has waited longest (round-robin within a priority).
     fn pick_next(&self) -> Option<usize> {
         (0..MAX_THREADS)
-            .filter(|&i| self.threads[i].state == ThreadState::Runnable)
+            .filter(|&i| {
+                self.threads[i].state == ThreadState::Runnable
+                    && self.threads[i].domain == self.domain
+            })
             .min_by_key(|&i| {
                 (
                     core::cmp::Reverse(self.threads[i].priority),
@@ -361,7 +494,7 @@ impl KernelState {
         let me = self.threads[self.current].priority;
         self.threads
             .iter()
-            .any(|t| t.state == ThreadState::Runnable && t.priority > me)
+            .any(|t| t.state == ThreadState::Runnable && t.domain == self.domain && t.priority > me)
     }
 
     /// Run the best runnable thread, starting a fresh time slice for it.
@@ -432,7 +565,10 @@ impl KernelState {
     ///
     /// 1. At most one thread is `Running`, and if one is, it is `current`.
     /// 2. The scheduler is work-conserving: if any thread is `Runnable`, one is `Running`.
-    /// 3. Strict priority: no `Runnable` thread has a higher priority than the `Running` one.
+    /// 3. Strict priority: no `Runnable` thread of the current domain has a higher priority than
+    ///    the `Running` one.
+    /// 4. Domains: only a thread of the domain that owns the CPU runs, and work conservation
+    ///    holds inside that domain (a domain with nothing to run idles for its window).
     pub fn invariant_holds(&self) -> bool {
         let running = self
             .threads
@@ -442,10 +578,12 @@ impl KernelState {
         let any_runnable = self
             .threads
             .iter()
-            .any(|t| t.state == ThreadState::Runnable);
+            .any(|t| t.state == ThreadState::Runnable && t.domain == self.domain);
         self.current < MAX_THREADS
             && running <= 1
-            && (running == 0 || self.threads[self.current].state == ThreadState::Running)
+            && (running == 0
+                || (self.threads[self.current].state == ThreadState::Running
+                    && self.threads[self.current].domain == self.domain))
             && (!any_runnable || running == 1)
             // 3. Strict priority: nothing runnable outranks the running thread.
             && (running == 0 || !self.higher_priority_waiting())
@@ -562,7 +700,31 @@ impl KernelState {
             // thread goes to the back of its queue.
             let t = &mut self.threads[self.current];
             t.slice_left = t.slice_left.saturating_sub(1);
-            (Event::None, t.slice_left == 0)
+            let slice_over = t.slice_left == 0;
+            // One tick of the domain window is used up too (only when there is a schedule).
+            let mut window_over = false;
+            if self.window_count > 1 {
+                self.domain_left -= 1;
+                if self.domain_left == 0 {
+                    self.next_domain_window();
+                    window_over = true;
+                }
+            }
+            if window_over {
+                // The running thread, if any, belongs to the old domain. It resumes first when its
+                // domain comes round again, unless its slice ended on this very tick (then it
+                // has had its turn and goes behind its peers).
+                let cur = self.current;
+                if self.threads[cur].state == ThreadState::Running {
+                    self.threads[cur].state = ThreadState::Runnable;
+                    if slice_over {
+                        self.enqueue_tail(cur);
+                    } else {
+                        self.enqueue_head(cur);
+                    }
+                }
+            }
+            (Event::None, slice_over || window_over)
         } else if scause == SCAUSE_SUPERVISOR_EXTERNAL {
             // Complete every claimed interrupt, even unknown ones, or the PLIC
             // would keep it pending forever. The interrupted thread keeps running.
@@ -581,7 +743,9 @@ impl KernelState {
         };
 
         let running = self.threads[self.current].state == ThreadState::Running;
-        let next_thread_idx = if switch || !running {
+        // A thread that was moved to another domain while running must not keep the CPU.
+        let out_of_domain = running && self.threads[self.current].domain != self.domain;
+        let next_thread_idx = if switch || !running || out_of_domain {
             self.schedule(false)
         } else if self.higher_priority_waiting() {
             self.schedule(true)
@@ -1334,6 +1498,231 @@ mod tests {
             tick(&mut k);
         }
         assert_eq!(order, [0, 1, 2, 3, 0, 1, 3, 0]);
+    }
+
+    // ---- domains and maximum controlled priority (ADR-0012, seL4 classic scheduler) ----
+
+    fn domain_kernel(domains: &[u8], prios: &[u8], windows: &[(u8, u8)]) -> KernelState {
+        let mut k = kernel_with(domains.len());
+        for (i, (&d, &p)) in domains.iter().zip(prios).enumerate() {
+            k.set_domain(i, d).unwrap();
+            assert!(k.set_priority(i, p));
+        }
+        let w: Vec<DomainWindow> = windows
+            .iter()
+            .map(|&(domain, ticks)| DomainWindow { domain, ticks })
+            .collect();
+        k.set_domain_schedule(&w).unwrap();
+        k.begin();
+        k
+    }
+
+    #[test]
+    fn domain_windows_split_the_cpu_in_proportion_to_their_length() {
+        let mut k = domain_kernel(&[0, 1], &[1, 1], &[(0, 2), (1, 3)]);
+        let got = run_ticks(&mut k, 100);
+        assert_eq!(&got[..2], &[40, 60], "2:3 for windows of 2 and 3 ticks");
+    }
+
+    #[test]
+    fn a_high_priority_in_another_domain_does_not_take_the_cpu() {
+        // Thread 1 outranks thread 0 by far, but it only runs in its own window.
+        let mut k = domain_kernel(&[0, 1], &[1, 200], &[(0, 3), (1, 1)]);
+        let got = run_ticks(&mut k, 100);
+        assert_eq!(&got[..2], &[75, 25]);
+    }
+
+    #[test]
+    fn a_domain_with_nothing_to_run_idles_for_its_window() {
+        let mut k = domain_kernel(&[0], &[1], &[(0, 1), (1, 1)]);
+        assert_eq!(k.current, 0);
+        assert_eq!(tick(&mut k), NO_THREAD, "window of domain 1: nobody to run");
+        assert!(k.invariant_holds());
+        assert_eq!(tick(&mut k), 0, "back to domain 0");
+        let mut ran = 0;
+        for _ in 0..100 {
+            if k.threads[k.current].state == ThreadState::Running {
+                ran += 1;
+            }
+            tick(&mut k);
+        }
+        assert_eq!(ran, 50, "half of the time is idle");
+    }
+
+    #[test]
+    fn a_thread_cut_off_by_its_window_resumes_first_unless_its_slice_just_ended() {
+        // Two peers in domain 0, window of 3 ticks, slices of 1 tick: 0,1,0 | other | 1,0,1 | ...
+        let mut k = domain_kernel(&[0, 0, 1], &[1, 1, 1], &[(0, 3), (1, 1)]);
+        let mut order = Vec::new();
+        for _ in 0..12 {
+            order.push(k.current);
+            tick(&mut k);
+        }
+        assert_eq!(order, [0, 1, 0, 2, 1, 0, 1, 2, 0, 1, 0, 2]);
+        // With a slice of 2, thread 0 is cut off in the middle of its slice at the end of a
+        // one-tick window and goes first when domain 0 comes round again.
+        let mut k = domain_kernel(&[0, 0, 1], &[1, 1, 1], &[(0, 1), (1, 1)]);
+        k.set_slice(0, 2);
+        let mut order = Vec::new();
+        for _ in 0..4 {
+            order.push(k.current);
+            tick(&mut k);
+        }
+        assert_eq!(order, [0, 2, 0, 2], "thread 0 keeps its turn over thread 1");
+    }
+
+    #[test]
+    fn a_woken_thread_waits_for_its_own_domain() {
+        let mut k = domain_kernel(&[0, 1], &[1, 1], &[(0, 1), (1, 1)]);
+        // Thread 1 (domain 1) sleeps through one of its windows and wakes during domain 0's.
+        k.threads[1].state = ThreadState::Blocked;
+        k.threads[1].block = BlockReason::Sleep;
+        k.threads[1].wake_at = k.ticks + 2;
+        assert_eq!(
+            tick(&mut k),
+            NO_THREAD,
+            "domain 1 window with its thread asleep"
+        );
+        // It wakes on the next tick, which belongs to domain 0: thread 0 runs, not thread 1.
+        assert_eq!(tick(&mut k), 0);
+        assert_eq!(k.threads[1].state, ThreadState::Runnable);
+        assert_eq!(tick(&mut k), 1, "it runs in its own window");
+        assert!(k.invariant_holds());
+    }
+
+    #[test]
+    fn without_a_schedule_domain_zero_runs_as_before() {
+        let mut k = prio_kernel(&[2, 2]);
+        assert_eq!(k.domain, 0);
+        assert_eq!(&run_ticks(&mut k, 10)[..2], &[5, 5]);
+    }
+
+    #[test]
+    fn domain_arguments_are_checked() {
+        let mut k = kernel_with(2);
+        assert_eq!(
+            k.set_domain(0, NUM_DOMAINS as u8),
+            Err(SchedError::BadArgument)
+        );
+        assert_eq!(k.set_domain(MAX_THREADS - 1, 1), Err(SchedError::NoThread));
+        assert_eq!(k.set_domain(MAX_THREADS, 1), Err(SchedError::NoThread));
+        assert_eq!(k.set_domain(0, 1), Ok(()));
+        let w = |domain, ticks| DomainWindow { domain, ticks };
+        assert_eq!(k.set_domain_schedule(&[]), Err(SchedError::BadArgument));
+        assert_eq!(
+            k.set_domain_schedule(&[w(0, 0)]),
+            Err(SchedError::BadArgument)
+        );
+        assert_eq!(
+            k.set_domain_schedule(&[w(NUM_DOMAINS as u8, 1)]),
+            Err(SchedError::BadArgument)
+        );
+        assert_eq!(
+            k.set_domain_schedule(&[w(0, 1); MAX_DOMAIN_WINDOWS + 1]),
+            Err(SchedError::BadArgument)
+        );
+        assert_eq!(
+            k.set_domain_schedule(&[w(0, 1); MAX_DOMAIN_WINDOWS]),
+            Ok(())
+        );
+        assert_eq!(k.set_domain_schedule(&[w(2, 5)]), Ok(()));
+        assert_eq!(k.domain, 2, "the first window is in force at once");
+    }
+
+    #[test]
+    fn priorities_can_be_set_only_up_to_the_callers_mcp() {
+        let mut k = kernel_with(3);
+        k.set_mcp_as(0, 1, 10).unwrap();
+        assert_eq!(k.set_priority_as(1, 2, 10), Ok(()));
+        assert_eq!(k.threads[2].priority, 10);
+        assert_eq!(k.set_priority_as(1, 2, 11), Err(SchedError::NotPermitted));
+        assert_eq!(k.threads[2].priority, 10, "refused change leaves it alone");
+        assert_eq!(k.set_priority_as(1, 1, 11), Err(SchedError::NotPermitted));
+        assert_eq!(
+            k.set_priority_as(0, 2, 255),
+            Ok(()),
+            "the default MCP is the top"
+        );
+        assert_eq!(
+            k.set_priority_as(1, MAX_THREADS - 1, 1),
+            Err(SchedError::NoThread)
+        );
+        assert_eq!(
+            k.set_priority_as(MAX_THREADS - 1, 2, 1),
+            Err(SchedError::NoThread)
+        );
+    }
+
+    #[test]
+    fn an_mcp_can_only_shrink_down_a_chain_of_threads() {
+        let mut k = kernel_with(3);
+        k.set_mcp_as(0, 1, 50).unwrap();
+        assert_eq!(k.set_mcp_as(1, 2, 51), Err(SchedError::NotPermitted));
+        assert_eq!(k.set_mcp_as(1, 2, 50), Ok(()));
+        assert_eq!(k.set_mcp_as(1, 1, 49), Ok(()), "a thread may lower its own");
+        assert_eq!(
+            k.set_mcp_as(1, 1, 50),
+            Err(SchedError::NotPermitted),
+            "but not raise it again"
+        );
+        assert_eq!(
+            k.set_mcp_as(0, MAX_THREADS - 1, 1),
+            Err(SchedError::NoThread)
+        );
+    }
+
+    #[test]
+    fn the_invariants_hold_under_random_operations_with_domains() {
+        let mut k = domain_kernel(
+            &[0, 1, 2, 0, 1, 2, 3, 0],
+            &[0, 1, 2, 3, 3, 1, 0, 2],
+            &[(0, 2), (1, 1), (2, 3), (3, 1), (0, 1)],
+        );
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut ran = [0u32; MAX_THREADS];
+        for _ in 0..30_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            match x % 9 {
+                0..=4 => {
+                    tick(&mut k);
+                }
+                5 => {
+                    ecall(&mut k, SYS_YIELD, 0);
+                }
+                6 => {
+                    let t = (x >> 8) as usize % 8;
+                    match k.threads[t].state {
+                        ThreadState::Blocked => {
+                            k.threads[t].state = ThreadState::Runnable;
+                            k.enqueue_tail(t);
+                        }
+                        ThreadState::Runnable if t != k.current => {
+                            k.threads[t].state = ThreadState::Blocked
+                        }
+                        _ => {}
+                    }
+                    ecall(&mut k, SYS_PUTC, 0);
+                }
+                7 => {
+                    let t = (x >> 8) as usize % 8;
+                    k.set_priority(t, (x >> 16) as u8 % 4);
+                    k.set_domain(t, (x >> 24) as u8 % NUM_DOMAINS as u8)
+                        .unwrap();
+                    ecall(&mut k, SYS_PUTC, 0);
+                }
+                _ => {
+                    tick(&mut k);
+                }
+            }
+            assert!(k.invariant_holds());
+            if k.threads[k.current].state == ThreadState::Running {
+                assert_eq!(k.threads[k.current].domain, k.domain);
+                ran[k.current] += 1;
+            }
+        }
+        assert!(ran.iter().filter(|&&n| n > 0).count() >= 4, "{ran:?}");
     }
 
     #[test]

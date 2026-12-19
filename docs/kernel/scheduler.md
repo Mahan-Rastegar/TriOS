@@ -24,7 +24,7 @@ interrupt waits arrive in Phase 4. `Dead` slots are not reused yet.
 
 ## Policy
 
-Fixed priorities with round-robin inside a priority (ADR-0012, proposed).
+Fixed priorities with round-robin inside a priority, inside static time partitions (ADR-0012, proposed).
 
 * **Priority** is 0 (lowest) to 255 (highest), set when the thread is created (`ThreadSpec` in the boot table) and
   fixed afterwards. The scheduler always runs a runnable thread of the highest priority present.
@@ -37,7 +37,14 @@ Fixed priorities with round-robin inside a priority (ADR-0012, proposed).
   slice.
 * A lone thread at the top keeps the CPU when it yields. A lower-priority thread runs only while all higher ones are
   blocked, dead or not yet created.
-* If no thread is runnable, the action carries `NO_THREAD` and the HAL halts.
+* **Domains** (seL4's classic time partitions): each thread has a `domain` (0 to 3), and a static schedule of up to
+  8 windows `(domain, ticks)` repeats forever (`set_domain_schedule`, `set_domain`). Only threads of the open domain
+  are considered; priorities and round-robin work inside it. When a window ends, the running thread goes to the front
+  of its queue (the back if its slice ended on the same tick) and the next window's domain gets the CPU. By default
+  there is one window for domain 0, so nothing is partitioned.
+* **Maximum controlled priority** (`mcp`, default 255): `set_priority_as(caller, tid, p)` refuses `p` above the caller's
+  MCP, and `set_mcp_as` cannot give out more than the caller has.
+* If no thread of the open domain is runnable, the action carries `NO_THREAD` and the HAL halts until the next tick.
 
 The scheduler runs when the current thread yields, when its slice ends, when the current thread is no longer `Running`
 (it died or blocked), and when a thread of higher priority than the running one is runnable (checked at every trap).
@@ -55,7 +62,7 @@ production image therefore always contains the `idle` program, a priority-0 thre
 demonstration of priorities: `ping` and `pong` sleep one and two ticks between lines, and `idle` prints while they do.
 The smoke test checks that all three markers appear and that PING appears about twice as often as PONG.
 
-There is no system call to change a priority: that takes authority, so it comes with capabilities in Phase 4.
+There is no system call to change a priority or a domain yet: that takes authority, so it comes with capabilities in Phase 4. The kernel-side rules (MCP, domain checks) already exist and are tested.
 
 ## Invariant
 
@@ -63,7 +70,8 @@ There is no system call to change a priority: that takes authority, so it comes 
 
 1. At most one thread is `Running`, and if one is, it is `current`.
 2. If any thread is `Runnable`, then some thread is `Running` (work conserving).
-3. No `Runnable` thread has a higher priority than the `Running` one (strict priority).
+3. No `Runnable` thread of the open domain has a higher priority than the `Running` one (strict priority).
+4. The `Running` thread belongs to the open domain, and work conservation holds inside that domain.
 
 Consequently the scheduler never selects a thread that is `Dead`, `Blocked` or `Inactive`.
 It is checked by unit tests, including a randomized walk over ticks, yields, exits, blocking, waking and priority

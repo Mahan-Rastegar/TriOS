@@ -24,8 +24,20 @@ written down.
    slice; at zero the thread goes to the back of its queue and gets a fresh slice when it next runs. System calls do not
    use the slice up.
 5. **Priorities and slices are set when the thread is created** (from the boot table). There is no system call to
-   change them: changing a priority will need authority, which means a capability (Phase 4).
-6. **No priority inheritance**, and none is needed while the kernel has no locks, no blocking in the kernel and no IPC.
+   change them yet. When there is one it goes through `set_priority_as`, which follows seL4: every thread has a
+   **maximum controlled priority** (MCP, default 255), and a caller may set the priority of any thread, itself
+   included, only up to its own MCP. `set_mcp_as` lets a caller hand out an MCP no higher than its own, so authority
+   over priorities can only shrink down a chain of threads. Reaching the target thread will also need a capability
+   (Phase 4).
+6. **A static domain schedule on top, as in seL4's classic kernel.** Every thread belongs to one of `NUM_DOMAINS` (4)
+   domains. The boot code installs a schedule of up to 8 windows, `(domain, ticks)`, that repeats forever. Only
+   threads of the domain whose window is open may run; priorities and round-robin apply inside the domain. A thread
+   that is runnable in another domain waits for its window, however high its priority. A domain with nothing to run
+   idles for its window (the CPU halts). With one window, the default (domain 0), nothing is partitioned and the
+   behaviour is exactly that of decisions 1 to 5. A thread cut off by the end of a window goes to the front of its
+   queue and resumes first, unless its slice ended on that same tick (then it goes behind its peers). The schedule and
+   the domain of a thread are set by the kernel at boot; changing them later will need a capability, as in seL4.
+7. **No priority inheritance**, and none is needed while the kernel has no locks, no blocking in the kernel and no IPC.
    It is revisited with IPC in Phase 4 (see the consequences).
 
 ## Alternatives considered
@@ -87,7 +99,7 @@ anything that rests only on it is marked *unverified*.
 | **Lottery / stride** (OSTEP ch. 9) | Share of CPU proportional to tickets | Fair proportional shares; stride is deterministic | Randomness or per-thread pass counters; weak latency guarantee for a driver |
 | **CFS-style fair share** | Run the thread with the least virtual runtime | Good throughput fairness on a general-purpose desktop | Tree of runtimes, heuristics, hard to state; wrong goal for a small kernel |
 | **EDF / rate-monotonic** | Priority from deadline or period | Provable deadline guarantees for periodic tasks | Needs declared periods and worst-case times; admission control; overkill before real-time use |
-| **Static time partitions** (seL4 domains) | Fixed time windows per partition | Strong isolation, simple proof, no covert timing from other partitions | Idle time is wasted inside a window; coarse; best added on top of priorities later |
+| **Static time partitions** (seL4 domains; adopted, item 6) | Fixed time windows per partition | Strong isolation, simple proof, no covert timing from other partitions | Idle time is wasted inside a window; coarse; best added on top of priorities later |
 | **Scheduling contexts** (seL4 MCS) | CPU time is a capability with budget and period | Temporal isolation; passive servers fix priority inversion for IPC | A new kernel object, refill logic, timeout faults; a larger proof |
 | **Priority inheritance / ceiling** | Raise the holder's priority while it blocks a higher thread | Classic fix for inversion with locks | Needs chains and per-object bookkeeping; no locks in the kernel yet, so nothing to inherit through |
 | **User-level scheduler** | Kernel provides mechanism, a server decides | Policy lives outside the trusted code | Extra context switches and a trusted scheduler thread; seL4 keeps scheduling in the kernel |
@@ -100,8 +112,9 @@ anything that rests only on it is marked *unverified*.
   paths: **donate the caller's slice and priority to the server** (the seL4 MCS idea, without full budgets at first),
   or **give servers a fixed high priority** (a ceiling, the simplest). Neither is chosen here. This ADR only requires
   that the thread table keeps priority, slice and queue position as separate fields, so either can be added.
-* Domains and budgets can be added later without changing the rule "highest priority first, then longest waiting".
-  Budgets would add a check to the "can this thread run" test; domains would add an outer loop over partitions.
+* Domains are now part of the decision (item 6) because the author asked for seL4's classic design. Budgets (the MCS
+  scheduling contexts) are not; they would add a check to the "can this thread run" test, and can still be added
+  without changing the rule "highest priority first, then longest waiting".
 
 ## Consequences
 
@@ -111,8 +124,12 @@ anything that rests only on it is marked *unverified*.
   With synchronous IPC in Phase 4 it can; seL4's answers (the MCS kernel's scheduling contexts, or a fixed priority
   ceiling) will be weighed in the IPC ADR.
 * The scheduler decision is a pure function of the thread table, which keeps it easy to translate to Lean.
-* **The rule is checked by an invariant:** after every trap no runnable thread has a higher priority than the running
-  one (`KernelState::invariant_holds`, also asserted after every trap in the test build).
+* **The rule is checked by an invariant:** after every trap no runnable thread of the open domain has a higher priority
+  than the running one, the running thread belongs to the open domain, and the CPU idles only if that domain has
+  nothing runnable (`KernelState::invariant_holds`, also asserted after every trap in the test build).
+* Domains give seL4-style isolation of *time*: a misbehaving domain cannot take more than its windows. The price is
+  that unused window time is wasted, and that window lengths are fixed at boot. Neither the boot table nor the
+  production image uses more than domain 0 yet; the domain API is covered by unit tests only.
 
 ## Verification impact
 
