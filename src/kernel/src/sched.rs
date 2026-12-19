@@ -6,6 +6,8 @@
 //! carried out by the C HAL. Keep it that way: this is the part that will be
 //! translated to Lean (see ADR-0002 and ADR-0003).
 
+use crate::caps::{Cap, CapError, CapSpace, ObjectType, Rights, CSLOTS};
+
 #[repr(C, align(16))]
 #[derive(Copy, Clone)]
 pub struct TrapFrame {
@@ -147,12 +149,19 @@ pub const SYS_YIELD: u64 = 2;
 pub const SYS_EXIT: u64 = 3;
 pub const SYS_GETTID: u64 = 4;
 pub const SYS_SLEEP: u64 = 5;
+pub const SYS_CAP_COPY: u64 = 6;
+pub const SYS_CAP_MINT: u64 = 7;
+pub const SYS_CAP_DELETE: u64 = 8;
+pub const SYS_CAP_REVOKE: u64 = 9;
+pub const SYS_CAP_INFO: u64 = 10;
 /// Only exists when built with the `ktest` feature; otherwise it is `ERR_NOSYS`.
 pub const SYS_KTEST_DONE: u64 = 63;
 
 pub const ERR_OK: u64 = 0;
 pub const ERR_NOSYS: u64 = 1;
 pub const ERR_INVALID_ARG: u64 = 2;
+pub const ERR_EMPTY_SLOT: u64 = 3;
+pub const ERR_SLOT_IN_USE: u64 = 4;
 
 /// Life cycle of a thread slot.
 ///
@@ -241,6 +250,48 @@ impl Default for Thread {
     }
 }
 
+/// The error code and value that a capability system call returns (ADR-0014). All slot numbers
+/// refer to the caller's own table.
+fn cap_call(caps: &mut CapSpace, me: usize, number: u64, a: [u64; 4]) -> (u64, u64) {
+    let slot = |v: u64| usize::try_from(v).ok().filter(|&s| s < CSLOTS);
+    let code = |e: CapError| match e {
+        CapError::OutOfRange | CapError::BadBadge => ERR_INVALID_ARG,
+        CapError::EmptySlot => ERR_EMPTY_SLOT,
+        CapError::SlotInUse => ERR_SLOT_IN_USE,
+    };
+    let Some(first) = slot(a[0]) else {
+        return (ERR_INVALID_ARG, 0);
+    };
+    let result = match number {
+        SYS_CAP_DELETE => caps.delete(me, first).map(|_| 0),
+        SYS_CAP_REVOKE => caps.revoke(me, first).map(|_| 0),
+        SYS_CAP_INFO => caps
+            .lookup(me, first)
+            .map(|c| u64::from(c.kind as u8) | (u64::from(c.rights.0) << 8)),
+        _ => {
+            let Some(second) = slot(a[1]) else {
+                return (ERR_INVALID_ARG, 0);
+            };
+            // Bits above the rights field are not allowed, so that they can mean something later.
+            let Ok(mask) = u8::try_from(a[2]).map(Rights) else {
+                return (ERR_INVALID_ARG, 0);
+            };
+            if mask.0 & !Rights::ALL.0 != 0 {
+                return (ERR_INVALID_ARG, 0);
+            }
+            if number == SYS_CAP_COPY {
+                caps.copy((me, first), (me, second), mask).map(|_| 0)
+            } else {
+                caps.mint((me, first), (me, second), mask, a[3]).map(|_| 0)
+            }
+        }
+    };
+    match result {
+        Ok(v) => (ERR_OK, v),
+        Err(e) => (code(e), 0),
+    }
+}
+
 /// How to start one thread: where it begins, its initial stack pointer and address space.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct ThreadInit {
@@ -262,6 +313,8 @@ pub struct KernelState {
     head: i64,
     /// Timer ticks since boot (the kernel's clock; `SYS_SLEEP` counts in these).
     pub ticks: u64,
+    /// The capability tables of all threads (ADR-0014).
+    pub caps: CapSpace,
     /// The static domain schedule (ADR-0012): `windows[..window_count]` repeated forever. With
     /// one window (the default, domain 0) there is no partitioning and nothing changes.
     windows: [DomainWindow; MAX_DOMAIN_WINDOWS],
@@ -280,6 +333,7 @@ impl KernelState {
             tail: 0,
             head: 0,
             ticks: 0,
+            caps: CapSpace::new(),
             windows: [DomainWindow {
                 domain: 0,
                 ticks: 1,
@@ -463,6 +517,17 @@ impl KernelState {
             slot.satp = spec.satp;
             slot.state = ThreadState::Runnable;
         }
+        // Every thread starts with one capability: to itself, in slot 0 (as seL4 does with its TCB
+        // capability). The root task's other capabilities come with T4.8.
+        for tid in 0..specs.len().min(MAX_THREADS) {
+            let own = Cap {
+                kind: ObjectType::Thread,
+                object: tid as u64,
+                rights: Rights::ALL,
+                badge: 0,
+            };
+            let _ = self.caps.insert_root(tid, 0, own);
+        }
         // Thread i is i-th in line; all have the default priority until `set_priority`.
         for i in 0..MAX_THREADS {
             if self.threads[i].state == ThreadState::Runnable {
@@ -559,6 +624,7 @@ impl KernelState {
     /// Mark the current thread `Dead`. The caller must reschedule afterwards.
     pub fn kill_current(&mut self) {
         self.threads[self.current].state = ThreadState::Dead;
+        self.caps.clear_space(self.current);
     }
 
     /// The scheduler invariant, checked in tests (and in the in-kernel test build).
@@ -636,6 +702,11 @@ impl KernelState {
                 }
                 (ERR_OK, 0)
             }
+            SYS_CAP_COPY | SYS_CAP_MINT | SYS_CAP_DELETE | SYS_CAP_REVOKE | SYS_CAP_INFO => {
+                let me = self.current;
+                let x = &thread.frame.x;
+                cap_call(&mut self.caps, me, number, [x[10], x[11], x[12], x[13]])
+            }
             SYS_KTEST_DONE if cfg!(feature = "ktest") => {
                 event = Event::KtestDone {
                     code: arg0,
@@ -647,6 +718,10 @@ impl KernelState {
         };
         thread.frame.x[10] = error;
         thread.frame.x[11] = value;
+        if thread.state == ThreadState::Dead {
+            // A dead thread holds no capabilities; what was derived from them stays valid.
+            self.caps.clear_space(self.current);
+        }
         if let Event::KtestDone { code, .. } = event {
             event = Event::KtestDone {
                 code,
@@ -977,7 +1052,7 @@ mod tests {
 
     #[test]
     fn unknown_syscalls_fail_with_nosys_and_zero_value() {
-        for number in [0, 6, 62, 64, 65, 999, u64::MAX] {
+        for number in [0, 11, 62, 64, 65, 999, u64::MAX] {
             let mut k = kernel();
             let (_, out) = ecall(&mut k, number, 7);
             assert_eq!(out, Event::None, "syscall {number}");
@@ -1040,6 +1115,232 @@ mod tests {
         }
     }
 
+    // ---- capability system calls (task T4.2) ----
+
+    fn cap_ecall(k: &mut KernelState, id: u64, args: [u64; 4]) -> (u64, u64) {
+        let cur = k.current;
+        k.threads[cur].frame.x[17] = id;
+        k.threads[cur].frame.x[10..14].copy_from_slice(&args);
+        k.handle_trap(SCAUSE_ECALL_FROM_U, 0);
+        (k.threads[cur].frame.x[10], k.threads[cur].frame.x[11])
+    }
+
+    #[test]
+    fn every_thread_starts_with_a_capability_to_itself_in_slot_zero() {
+        let k = kernel_with(3);
+        for tid in 0..3 {
+            let c = k.caps.lookup(tid, 0).unwrap();
+            assert_eq!(
+                (c.kind, c.object, c.rights),
+                (ObjectType::Thread, tid as u64, Rights::ALL)
+            );
+            assert!(k.caps.lookup(tid, 1).is_err());
+        }
+        assert_eq!(k.caps.count(), 3);
+    }
+
+    #[test]
+    fn cap_info_reports_type_and_rights_and_nothing_else() {
+        let mut k = kernel();
+        assert_eq!(
+            cap_ecall(&mut k, SYS_CAP_INFO, [0; 4]),
+            (ERR_OK, 3 | (15 << 8))
+        );
+        assert_eq!(
+            cap_ecall(&mut k, SYS_CAP_INFO, [1, 0, 0, 0]),
+            (ERR_EMPTY_SLOT, 0)
+        );
+        assert_eq!(
+            cap_ecall(&mut k, SYS_CAP_INFO, [CSLOTS as u64, 0, 0, 0]),
+            (ERR_INVALID_ARG, 0)
+        );
+        assert_eq!(
+            cap_ecall(&mut k, SYS_CAP_INFO, [u64::MAX, 0, 0, 0]),
+            (ERR_INVALID_ARG, 0)
+        );
+    }
+
+    #[test]
+    fn cap_copy_shrinks_rights_and_refuses_what_it_should() {
+        let mut k = kernel();
+        assert_eq!(cap_ecall(&mut k, SYS_CAP_COPY, [0, 1, 1, 0]), (ERR_OK, 0));
+        assert_eq!(
+            cap_ecall(&mut k, SYS_CAP_INFO, [1, 0, 0, 0]),
+            (ERR_OK, 3 | (1 << 8))
+        );
+        assert_eq!(
+            cap_ecall(&mut k, SYS_CAP_COPY, [0, 1, 1, 0]),
+            (ERR_SLOT_IN_USE, 0)
+        );
+        assert_eq!(
+            cap_ecall(&mut k, SYS_CAP_COPY, [5, 2, 1, 0]),
+            (ERR_EMPTY_SLOT, 0)
+        );
+        assert_eq!(
+            cap_ecall(&mut k, SYS_CAP_COPY, [0, CSLOTS as u64, 1, 0]),
+            (ERR_INVALID_ARG, 0)
+        );
+        assert_eq!(
+            cap_ecall(&mut k, SYS_CAP_COPY, [0, 2, 16, 0]),
+            (ERR_INVALID_ARG, 0),
+            "unknown right bit"
+        );
+        assert_eq!(
+            cap_ecall(&mut k, SYS_CAP_COPY, [0, 2, 256, 0]),
+            (ERR_INVALID_ARG, 0)
+        );
+        // Rights never come back through a copy of the copy.
+        assert_eq!(cap_ecall(&mut k, SYS_CAP_COPY, [1, 2, 15, 0]), (ERR_OK, 0));
+        assert_eq!(
+            cap_ecall(&mut k, SYS_CAP_INFO, [2, 0, 0, 0]),
+            (ERR_OK, 3 | (1 << 8))
+        );
+        assert!(k.caps.invariant_holds());
+    }
+
+    #[test]
+    fn cap_mint_needs_a_badgeable_capability_and_a_badge() {
+        let mut k = kernel();
+        // Slot 0 is a thread capability: it cannot carry a badge.
+        assert_eq!(
+            cap_ecall(&mut k, SYS_CAP_MINT, [0, 1, 15, 7]),
+            (ERR_INVALID_ARG, 0)
+        );
+        let cur = k.current;
+        k.caps
+            .insert_root(
+                cur,
+                4,
+                Cap {
+                    kind: ObjectType::Endpoint,
+                    object: 3,
+                    rights: Rights::ALL,
+                    badge: 0,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            cap_ecall(&mut k, SYS_CAP_MINT, [4, 5, 15, 0]),
+            (ERR_INVALID_ARG, 0),
+            "badge 0 is a copy"
+        );
+        assert_eq!(cap_ecall(&mut k, SYS_CAP_MINT, [4, 5, 15, 7]), (ERR_OK, 0));
+        assert_eq!(
+            cap_ecall(&mut k, SYS_CAP_MINT, [5, 6, 15, 8]),
+            (ERR_INVALID_ARG, 0),
+            "already badged"
+        );
+        assert_eq!(k.caps.lookup(cur, 5).unwrap().badge, 7);
+    }
+
+    #[test]
+    fn cap_delete_and_revoke_work_on_the_callers_own_table() {
+        let mut k = kernel();
+        cap_ecall(&mut k, SYS_CAP_COPY, [0, 1, 15, 0]);
+        cap_ecall(&mut k, SYS_CAP_COPY, [1, 2, 15, 0]);
+        assert_eq!(cap_ecall(&mut k, SYS_CAP_REVOKE, [0, 0, 0, 0]), (ERR_OK, 0));
+        assert_eq!(
+            cap_ecall(&mut k, SYS_CAP_INFO, [2, 0, 0, 0]),
+            (ERR_EMPTY_SLOT, 0)
+        );
+        assert_eq!(cap_ecall(&mut k, SYS_CAP_DELETE, [0, 0, 0, 0]), (ERR_OK, 0));
+        assert_eq!(
+            cap_ecall(&mut k, SYS_CAP_DELETE, [0, 0, 0, 0]),
+            (ERR_EMPTY_SLOT, 0)
+        );
+        assert_eq!(
+            cap_ecall(&mut k, SYS_CAP_REVOKE, [3, 0, 0, 0]),
+            (ERR_EMPTY_SLOT, 0)
+        );
+        assert_eq!(
+            cap_ecall(&mut k, SYS_CAP_DELETE, [99, 0, 0, 0]),
+            (ERR_INVALID_ARG, 0)
+        );
+    }
+
+    #[test]
+    fn a_thread_cannot_name_the_capabilities_of_another() {
+        let mut k = kernel_with(2);
+        let cur = k.current;
+        let other = 1 - cur;
+        k.caps
+            .insert_root(
+                other,
+                7,
+                Cap {
+                    kind: ObjectType::Endpoint,
+                    object: 9,
+                    rights: Rights::ALL,
+                    badge: 0,
+                },
+            )
+            .unwrap();
+        // The same slot number in the caller's own table is empty, so the call fails.
+        assert_eq!(
+            cap_ecall(&mut k, SYS_CAP_INFO, [7, 0, 0, 0]),
+            (ERR_EMPTY_SLOT, 0)
+        );
+        assert_eq!(
+            cap_ecall(&mut k, SYS_CAP_DELETE, [7, 0, 0, 0]),
+            (ERR_EMPTY_SLOT, 0)
+        );
+        assert!(k.caps.lookup(other, 7).is_ok());
+    }
+
+    #[test]
+    fn capability_calls_change_only_a0_and_a1() {
+        let mut k = kernel();
+        for (i, r) in k.threads[0].frame.x.iter_mut().enumerate() {
+            *r = 0x2222_0000 + i as u64;
+        }
+        for n in [
+            SYS_CAP_COPY,
+            SYS_CAP_MINT,
+            SYS_CAP_DELETE,
+            SYS_CAP_REVOKE,
+            SYS_CAP_INFO,
+        ] {
+            let mut k2 = kernel();
+            k2.threads[0].frame = k.threads[0].frame;
+            k2.threads[0].frame.x[10] = 0;
+            k2.threads[0].frame.x[11] = 1;
+            k2.threads[0].frame.x[12] = 15;
+            k2.threads[0].frame.x[13] = 1;
+            let before = k2.threads[0].frame;
+            k2.threads[0].frame.x[17] = n;
+            k2.handle_trap(SCAUSE_ECALL_FROM_U, 0);
+            let after = k2.threads[0].frame;
+            for i in 0..32 {
+                if i != 10 && i != 11 && i != 17 {
+                    assert_eq!(after.x[i], before.x[i], "x{i} changed by call {n}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_thread_that_exits_or_is_killed_loses_its_capabilities_but_not_what_it_handed_out() {
+        let mut k = kernel_with(3);
+        let (a, b) = (0, 1);
+        assert_eq!(k.current, a);
+        // Thread a hands a copy of its own thread capability to b (a kernel-side stand-in for IPC grant).
+        k.caps.copy((a, 0), (b, 3), Rights::READ).unwrap();
+        ecall(&mut k, SYS_EXIT, 0);
+        assert!(k.caps.lookup(a, 0).is_err(), "a's table is empty");
+        assert_eq!(
+            k.caps.lookup(b, 3).unwrap().rights,
+            Rights::READ,
+            "b keeps its copy"
+        );
+        assert!(k.caps.invariant_holds());
+        // A fault does the same.
+        let victim = k.current;
+        assert!(k.caps.lookup(victim, 0).is_ok());
+        k.handle_trap(13, 0x1234);
+        assert!(k.caps.lookup(victim, 0).is_err());
+        assert!(k.caps.invariant_holds());
+    }
+
     #[test]
     fn dead_mask_lists_dead_threads() {
         let mut k = kernel_with(4);
@@ -1091,6 +1392,13 @@ mod tests {
         assert_eq!(defined("SYS_EXIT"), SYS_EXIT);
         assert_eq!(defined("SYS_GETTID"), SYS_GETTID);
         assert_eq!(defined("SYS_SLEEP"), SYS_SLEEP);
+        assert_eq!(defined("SYS_CAP_COPY"), SYS_CAP_COPY);
+        assert_eq!(defined("SYS_CAP_MINT"), SYS_CAP_MINT);
+        assert_eq!(defined("SYS_CAP_DELETE"), SYS_CAP_DELETE);
+        assert_eq!(defined("SYS_CAP_REVOKE"), SYS_CAP_REVOKE);
+        assert_eq!(defined("SYS_CAP_INFO"), SYS_CAP_INFO);
+        assert_eq!(defined("ERR_EMPTY_SLOT"), ERR_EMPTY_SLOT);
+        assert_eq!(defined("ERR_SLOT_IN_USE"), ERR_SLOT_IN_USE);
         assert_eq!(defined("SYS_KTEST_DONE"), SYS_KTEST_DONE);
         assert_eq!(defined("ERR_OK"), ERR_OK);
         assert_eq!(defined("ERR_NOSYS"), ERR_NOSYS);

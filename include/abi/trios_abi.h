@@ -14,6 +14,11 @@
 #define SYS_EXIT      3   /* a0 = exit status; does not return                   */
 #define SYS_GETTID    4   /* returns the caller's thread id in a1                */
 #define SYS_SLEEP     5   /* a0 = ticks; blocks that long (0 = yield)            */
+#define SYS_CAP_COPY   6  /* a0 = source slot, a1 = empty destination slot, a2 = rights mask */
+#define SYS_CAP_MINT   7  /* as COPY, and a3 = badge (not 0)                     */
+#define SYS_CAP_DELETE 8  /* a0 = slot                                           */
+#define SYS_CAP_REVOKE 9  /* a0 = slot; removes everything derived from it       */
+#define SYS_CAP_INFO   10 /* a0 = slot; returns object type | rights << 8 in a1 */
 
 /* Test builds only (`make ktest`): the checker reports its verdict. a0 = 0 for pass,
  * otherwise the number of the failed check. Normal builds answer ERR_NOSYS. */
@@ -26,6 +31,8 @@
 /* Error codes returned in a0. 0 means success; anything else is a failure. */
 #define ERR_OK            0
 #define ERR_NOSYS         1   /* no such system call                             */
-#define ERR_INVALID_ARG   2   /* an argument is out of range (reserved)          */
+#define ERR_INVALID_ARG   2   /* an argument is out of range                     */
+#define ERR_EMPTY_SLOT    3   /* the capability slot holds nothing               */
+#define ERR_SLOT_IN_USE   4   /* the destination capability slot is taken        */
 
 #endif

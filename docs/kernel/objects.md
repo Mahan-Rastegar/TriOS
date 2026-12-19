@@ -1,9 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Kernel objects
 
-Every kind of thing the kernel keeps today, with its fields and the rules that must hold. There are no capabilities yet
-(Phase 4), so these are plain tables owned by the kernel and not reachable from user space except through the system
-calls. "Checked by" names the test or script that would fail if the rule broke.
+Every kind of thing the kernel keeps today, with its fields and the rules that must hold. User space reaches these
+tables only through system calls, and (from Phase 4) only through capabilities in its own table. "Checked by" names the test or script that would fail if the rule broke.
 
 ## Thread (`sched::Thread`)
 
@@ -16,6 +15,8 @@ A fixed table of `MAX_THREADS` slots (16; 24 in the test flavour) in `KernelStat
 | `exit_status` | argument of `SYS_EXIT` | meaningful only after an exit |
 | `satp` | the thread's address space, 0 for none | non-zero for every thread of the production image; handed out once after death |
 | `priority` | 0 to 255, higher first | no `Runnable` thread outranks the `Running` one |
+| `mcp` | maximum controlled priority | `set_priority_as` refuses a priority above the caller's `mcp`; `set_mcp_as` cannot raise it above the caller's own |
+| `domain` | scheduling domain (0 to 3) | only a thread of the open domain runs |
 | `slice`, `slice_left` | time slice length and ticks left | `slice` at least 1 |
 | `queued` | position in line | meaningful only while `Runnable`; smaller runs first within a priority |
 | `block`, `wake_at` | why the thread is `Blocked`, and the tick it wakes at | `block` is `None` unless `Blocked`; a sleeper wakes at the first tick with `ticks >= wake_at` |
@@ -63,7 +64,14 @@ larger than `memsz`, no segment is writable and executable, the entry lies in an
 What the core reports to the HAL for printing: `PutChar`, `ThreadExited`, `ThreadKilled`, `UartInput`, `KtestDone`.
 They carry data and have no effect on state.
 
+## Capability slot and table (`caps::CapSpace`)
+
+`MAX_THREADS * CSLOTS` slots (16 per thread), each empty or `(kind, object, rights, badge)` plus a `parent` slot index.
+Rules: parents are used slots and the chain of parents ends at a root; a child has the kind and object of its parent, a
+subset of its rights and an allowed badge; an empty slot has no parent; a dead thread's slots are empty. Specification:
+[Capabilities](../spec/capabilities.md). Checked by `CapSpace::invariant_holds` in the random-walk tests.
+
 ## What is missing
 
-Endpoints, notifications, capability slots and derivation tree, CNodes, and the root task's initial capabilities. These
-are the content of Phase 4, and this page grows one section per object when they exist.
+Endpoints and notifications (T4.4, T4.6), untyped capabilities and retyping (T4.3), CNodes if the flat table is outgrown,
+and the root task's initial capabilities (T4.8). This page grows one section per object when they exist.

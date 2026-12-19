@@ -28,7 +28,9 @@ against zero and the same shape serves every call (see [ADR-0007](../adr/0007-sy
 |---|---|---|
 | 0 | `ERR_OK` | success |
 | 1 | `ERR_NOSYS` | no such system call |
-| 2 | `ERR_INVALID_ARG` | an argument is out of range (reserved; no call returns it yet) |
+| 2 | 2 | `ERR_INVALID_ARG` | an argument is out of range (a slot number, a rights mask, a badge) |
+| 3 | `ERR_EMPTY_SLOT` | the capability slot holds nothing |
+| 4 | `ERR_SLOT_IN_USE` | the destination capability slot is taken |
 
 New codes are appended; existing values never change.
 
@@ -51,6 +53,14 @@ Any number that is not assigned returns `ERR_NOSYS`; the calling thread keeps ru
 | 3 | `SYS_EXIT` | `a0` = exit status | does not return | the thread becomes `Dead`; its status is recorded |
 | 4 | `SYS_GETTID` | none | thread id | return the caller's thread index |
 | 5 | `SYS_SLEEP` | `a0` = ticks | 0 | block for that many timer ticks (about 100 ms each on QEMU `virt`); 0 acts as `SYS_YIELD` |
+| 6 | `SYS_CAP_COPY` | `a0` source slot, `a1` destination slot, `a2` rights mask | 0 | copy a capability with fewer rights |
+| 7 | `SYS_CAP_MINT` | as 6, `a3` = badge | 0 | copy and badge an endpoint or notification capability |
+| 8 | `SYS_CAP_DELETE` | `a0` slot | 0 | empty a slot |
+| 9 | `SYS_CAP_REVOKE` | `a0` slot | 0 | remove everything derived from the capability |
+| 10 | `SYS_CAP_INFO` | `a0` slot | kind \| rights << 8 | inspect a capability |
+
+Calls 6 to 10 are specified in [Capabilities](capabilities.md). They use arguments `a0` to `a3`, and still change
+only `a0` and `a1`.
 
 `SYS_PUTC` is a debugging aid and will be replaced by a console server in Phase 6.
 

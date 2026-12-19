@@ -11,24 +11,75 @@ pub const SYS_YIELD: usize = 2;
 pub const SYS_EXIT: usize = 3;
 pub const SYS_GETTID: usize = 4;
 pub const SYS_SLEEP: usize = 5;
+pub const SYS_CAP_COPY: usize = 6;
+pub const SYS_CAP_MINT: usize = 7;
+pub const SYS_CAP_DELETE: usize = 8;
+pub const SYS_CAP_REVOKE: usize = 9;
+pub const SYS_CAP_INFO: usize = 10;
 
 pub const ERR_OK: usize = 0;
+pub const ERR_INVALID_ARG: usize = 2;
+pub const ERR_EMPTY_SLOT: usize = 3;
+pub const ERR_SLOT_IN_USE: usize = 4;
 
 /// One system call: `a7` = number, `a0` = argument; returns `(error, value)` from `a0`, `a1`.
 #[inline(always)]
 fn syscall(number: usize, arg0: usize) -> (usize, usize) {
+    syscall4(number, [arg0, 0, 0, 0])
+}
+
+/// A system call with up to four arguments in `a0` to `a3`.
+#[inline(always)]
+fn syscall4(number: usize, args: [usize; 4]) -> (usize, usize) {
     let (err, value);
     // SAFETY: `ecall` traps into the kernel, which preserves every register except a0 and a1.
     unsafe {
         asm!(
             "ecall",
             in("a7") number,
-            inlateout("a0") arg0 => err,
-            lateout("a1") value,
+            inlateout("a0") args[0] => err,
+            inlateout("a1") args[1] => value,
+            in("a2") args[2],
+            in("a3") args[3],
             options(nostack),
         );
     }
     (err, value)
+}
+
+/// Rights of a capability, as the mask bits of `cap_copy` and `cap_mint`.
+pub const RIGHT_READ: usize = 1;
+pub const RIGHT_WRITE: usize = 2;
+pub const RIGHT_GRANT: usize = 4;
+pub const RIGHT_GRANT_REPLY: usize = 8;
+
+/// Copy the capability in slot `src` of this thread's table into the empty slot `dst`, keeping only
+/// the rights in `mask`. Returns the error code (0 on success).
+pub fn cap_copy(src: usize, dst: usize, mask: usize) -> usize {
+    syscall4(SYS_CAP_COPY, [src, dst, mask, 0]).0
+}
+
+/// Like `cap_copy`, and gives the copy a non-zero `badge` (once only).
+pub fn cap_mint(src: usize, dst: usize, mask: usize, badge: usize) -> usize {
+    syscall4(SYS_CAP_MINT, [src, dst, mask, badge]).0
+}
+
+/// Remove the capability in `slot`.
+pub fn cap_delete(slot: usize) -> usize {
+    syscall(SYS_CAP_DELETE, slot).0
+}
+
+/// Remove every capability derived from the one in `slot`.
+pub fn cap_revoke(slot: usize) -> usize {
+    syscall(SYS_CAP_REVOKE, slot).0
+}
+
+/// Object type (low 8 bits) and rights (next 8 bits) of the capability in `slot`, or the error code.
+pub fn cap_info(slot: usize) -> Result<usize, usize> {
+    match syscall(SYS_CAP_INFO, slot) {
+        (0, v) => Ok(v),
+        (e, _) => Err(e),
+    }
 }
 
 /// Print one byte on the console.

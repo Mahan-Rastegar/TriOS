@@ -9,6 +9,7 @@
 #[macro_use]
 pub mod console;
 pub mod aspace;
+pub mod caps;
 pub mod dtb;
 pub mod elf;
 #[cfg(not(test))]
