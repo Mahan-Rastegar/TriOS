@@ -10,3 +10,4 @@ One dated file per working session: goal, what was done, what broke, what was le
 | 2026-12-12 | [Phase 2](2026-12-12-phase-2.md) |
 | 2026-12-15 | [Hardening, and RAM above 1 GiB](2026-12-15-hardening.md) |
 | 2026-12-18 | [Phase 3](2026-12-18-phase-3.md) |
+| 2026-12-19 | [Phase 4 begins: the capability table](2026-12-19-phase-4-capabilities.md) |
