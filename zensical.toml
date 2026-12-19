@@ -36,11 +36,13 @@ nav = [
     "adr/0013-plan9-user-space-model.md",
     "adr/0014-capability-model.md",
     "adr/0015-retyping-untyped-memory.md",
+    "adr/0016-ipc-priority-handling.md",
   ] },
   { "Specification" = [
     "spec/index.md",
     "spec/syscall-abi.md",
     "spec/capabilities.md",
+    "spec/ipc.md",
   ] },
   { "Kernel" = [
     "kernel/index.md",

@@ -36,4 +36,4 @@ while it is still small.
 
 ## Current status
 
-Phases 0 to 3 are done. Phase 4 (capabilities and IPC) has started: the capability model and table (T4.1, T4.2) and untyped retyping to frames (T4.3) are in, endpoint IPC (T4.4) is next. See `docs/` for the detailed task plan per phase.
+Phases 0 to 3 are done. Phase 4 (capabilities and IPC) has started: the capability model and table (T4.1, T4.2) and untyped retyping to frames (T4.3) are in, endpoint IPC (T4.4, ADR-0016 proposed) is in; capability transfer over IPC (T4.5) is next. See `docs/` for the detailed task plan per phase.

@@ -19,7 +19,8 @@ A fixed table of `MAX_THREADS` slots (16; 24 in the test flavour) in `KernelStat
 | `domain` | scheduling domain (0 to 3) | only a thread of the open domain runs |
 | `slice`, `slice_left` | time slice length and ticks left | `slice` at least 1 |
 | `queued` | position in line | meaningful only while `Runnable`; smaller runs first within a priority |
-| `block`, `wake_at` | why the thread is `Blocked`, and the tick it wakes at | `block` is `None` unless `Blocked`; a sleeper wakes at the first tick with `ticks >= wake_at` |
+| `block`, `wake_at` | why the thread is `Blocked` (`Sleep`, or `Send`, `Call`, `Recv` at an endpoint, `Reply` to a server), and the tick it wakes at | `block` is `None` unless `Blocked`; a sleeper wakes at the first tick with `ticks >= wake_at` |
+| `ipc_seq`, `ipc_badge`, `reply_to` | arrival number while waiting at an endpoint, the badge to deliver, and the caller this thread serves | see [Endpoint IPC](../spec/ipc.md); checked by `ipc_invariant_holds` |
 
 Checked by `KernelState::invariant_holds` in the random-walk tests and in `make ktest`.
 
@@ -79,7 +80,14 @@ ADR-0011, in address order; later entries are made by splitting. Rules: a used e
 the watermark. Specification: [Capabilities](../spec/capabilities.md), ADR-0015. Checked by `UntypedObjects::invariant_holds`
 in the random tests.
 
+## Endpoint (`ipc::EndpointTable`)
+
+Up to 16 endpoints, each `(used, base)`; `base` is the address of the 2^4 bytes of untyped memory it was made from. An
+endpoint capability's `object` is the index. It holds no message and no queue: waiting threads are found by scanning the
+thread table for the longest `ipc_seq`. It is freed (and its waiters released) when the last capability goes.
+Specification: [Endpoint IPC](../spec/ipc.md), ADR-0016.
+
 ## What is missing
 
-Endpoints and notifications (T4.4, T4.6), retyping to threads and other objects, mapping frames, CNodes if the flat table is outgrown,
+Notifications (T4.6), retyping to threads and other objects, mapping frames, CNodes if the flat table is outgrown,
 and the root task's initial capabilities (T4.8). This page grows one section per object when they exist.

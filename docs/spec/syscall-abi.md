@@ -28,11 +28,13 @@ against zero and the same shape serves every call (see [ADR-0007](../adr/0007-sy
 |---|---|---|
 | 0 | `ERR_OK` | success |
 | 1 | `ERR_NOSYS` | no such system call |
-| 2 | 2 | `ERR_INVALID_ARG` | an argument is out of range (a slot number, a rights mask, a badge) |
+| 2 | `ERR_INVALID_ARG` | an argument is out of range (a slot number, a rights mask, a badge) |
 | 3 | `ERR_EMPTY_SLOT` | the capability slot holds nothing |
 | 4 | `ERR_SLOT_IN_USE` | the destination capability slot is taken |
 | 5 | `ERR_NO_MEMORY` | the untyped object has too little room left |
 | 6 | `ERR_NO_RIGHT` | the capability lacks the right the call needs |
+| 7 | `ERR_NO_REPLY` | `SYS_REPLY` with no caller waiting for this thread |
+| 8 | `ERR_IPC_CANCELED` | the peer died, or the endpoint was destroyed, while this thread waited |
 
 New codes are appended; existing values never change.
 
@@ -60,16 +62,25 @@ Any number that is not assigned returns `ERR_NOSYS`; the calling thread keeps ru
 | 8 | `SYS_CAP_DELETE` | `a0` slot | 0 | empty a slot |
 | 9 | `SYS_CAP_REVOKE` | `a0` slot | 0 | remove everything derived from the capability |
 | 10 | `SYS_CAP_INFO` | `a0` slot | kind \| rights << 8 | inspect a capability |
-| 11 | `SYS_UNTYPED_RETYPE` | `a0` untyped slot, `a1` kind, `a2` size bits, `a3` empty slot | 0 | make a frame or smaller untyped memory |
+| 11 | `SYS_UNTYPED_RETYPE` | `a0` untyped slot, `a1` kind, `a2` size bits, `a3` empty slot | 0 | make a frame, an endpoint or smaller untyped memory |
+| 12 | `SYS_SEND` | `a0` endpoint slot, `a1` label, `a2` to `a5` words | 0 | send a message, wait for a receiver |
+| 13 | `SYS_RECV` | `a0` endpoint slot | label, words, badge in `a1` to `a6` | wait for a message |
+| 14 | `SYS_CALL` | like `SYS_SEND` | the reply, as for `SYS_RECV` | send and wait for the answer |
+| 15 | `SYS_REPLY` | `a1` label, `a2` to `a5` words | 0 | answer the caller being served |
+| 16 | `SYS_REPLY_RECV` | `a0` endpoint slot, message | as `SYS_RECV` | reply, then wait for the next message |
 
 Calls 6 to 11 are specified in [Capabilities](capabilities.md). They use arguments `a0` to `a3`, and still change
 only `a0` and `a1`.
+
+Calls 12 to 16 are specified in [Endpoint IPC](ipc.md). They are the one exception to "only `a0` and `a1` change": a message
+is carried in `a1` to `a5` and a receive also returns a badge in `a6`, so these calls may change `a0` to `a6`. They never
+change any other register, and `a7` is preserved.
 
 `SYS_PUTC` is a debugging aid and will be replaced by a console server in Phase 6.
 
 ## Guarantees checked by tests
 
-* Only `a0` and `a1` change across a call, and `a7` is preserved (unit test `syscalls_change_only_a0_and_a1`).
+* Only `a0` and `a1` change across a call (`a0` to `a6` for the IPC calls 12 to 16), and `a7` is preserved (unit test `syscalls_change_only_a0_and_a1`, and `ipc_calls_change_only_the_registers_they_should`).
 * Unassigned numbers, including 0 and every number from 64 up, fail with `ERR_NOSYS` and do not disturb the caller.
 * The C header and the Rust constants agree (unit test `constants_match_the_shared_c_header`).
 * The same properties are checked from real user mode by the in-kernel tests (`make ktest`).

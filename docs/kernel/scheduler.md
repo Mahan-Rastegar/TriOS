@@ -64,6 +64,12 @@ The smoke test checks that all three markers appear and that PING appears about 
 
 There is no system call to change a priority or a domain yet: that takes authority, so it comes with capabilities in Phase 4. The kernel-side rules (MCP, domain checks) already exist and are tested.
 
+## Blocking on IPC
+
+`SYS_SEND`, `SYS_RECV`, `SYS_CALL` and `SYS_REPLY_RECV` can block the caller (`Send`, `Recv`, `Call`, `Reply` reasons). The partner
+that completes the exchange wakes it to the back of its priority's queue; the usual priority check at the end of the trap
+lets a more important woken thread run at once. Priorities are never changed by IPC (ADR-0016).
+
 ## Invariant
 
 `KernelState::invariant_holds()` states what must be true after every trap:
@@ -72,6 +78,7 @@ There is no system call to change a priority or a domain yet: that takes authori
 2. If any thread is `Runnable`, then some thread is `Running` (work conserving).
 3. No `Runnable` thread of the open domain has a higher priority than the `Running` one (strict priority).
 4. The `Running` thread belongs to the open domain, and work conservation holds inside that domain.
+5. The IPC state is consistent (`ipc_invariant_holds`): reply links match, waiters wait at existing endpoints.
 
 Consequently the scheduler never selects a thread that is `Dead`, `Blocked` or `Inactive`.
 It is checked by unit tests, including a randomized walk over ticks, yields, exits, blocking, waking and priority

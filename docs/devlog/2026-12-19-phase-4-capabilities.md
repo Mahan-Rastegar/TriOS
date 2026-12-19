@@ -22,6 +22,20 @@ it is taken back.
 * T4.3: ADR-0015 (proposed). `SYS_UNTYPED_RETYPE` makes zeroed 4 KiB or 2 MiB frames, or smaller untyped objects, from an
   untyped capability; memory comes from a watermark and is reusable after a revoke when nothing made from it is left.
 
-**Not done yet:** T4.4 to T4.8 (IPC, notifications, fault forwarding, root task), mapping frames, retyping to threads.
-The capability and retype system calls have no end-to-end test on the real image; the host tests cover them, and the production
+* T4.4: ADR-0016 (proposed) and `docs/spec/ipc.md`. Endpoints are retyped from untyped memory (16 bytes each, at most 16).
+  `SYS_SEND`, `RECV`, `CALL`, `REPLY` and `REPLY_RECV` pass a label, four words and the sender's badge in registers, with no
+  kernel buffer. Each thread has one implicit reply slot. Death of a client, death of a server, a server that receives
+  again without replying, and the loss of the last capability to an endpoint all release the waiting threads with
+  `ERR_IPC_CANCELED`. Clause 5 of the scheduler invariant covers the reply links and the waiters. The IPC calls are the one
+  exception to "only a0 and a1 change"; they may change a0 to a6.
+
+**What was learned (T4.4)**
+
+* A woken thread does not preempt inside `ipc_syscall`: the priority check at the end of `handle_trap` already does it, so the
+  IPC code only has to make the thread runnable.
+* The random walk deadlocks when every thread waits; the test cancels one waiter then. Mutation checks on rights, the
+  reply links, the reply cleanup and the result registers were all caught by the tests.
+
+**Not done yet:** T4.5 to T4.8 (capability transfer, notifications, fault forwarding, root task), mapping frames, retyping to threads.
+The capability, retype and IPC system calls have no end-to-end test on the real image; the host tests cover them, and the production
 user programs do not call them yet.
