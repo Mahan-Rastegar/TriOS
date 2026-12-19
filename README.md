@@ -53,7 +53,7 @@ the next phases. See the [roadmap](ROADMAP.md).
 | **Small kernel** | The kernel only schedules threads, switches address spaces, passes messages and hands out memory. Policy lives in user space. |
 | **Capabilities** (as in [seL4](https://sel4.systems/)) | A program can only use what it was explicitly given a handle for. *Planned, Phase 4.* |
 | **Verification** | The kernel core is a pure state machine in safe Rust with no heap, so it can be translated to Lean and proved. `unsafe` is confined to a short, listed C and assembly boundary. |
-| **Plan 9 style user space** | Every resource is a file served by a user-space server over the 9P protocol, and every process has its own namespace. The kernel knows nothing about files or names. *Proposed in [ADR-0013](docs/adr/0013-plan9-user-space-model.md); the protocol, namespace and file-server libraries already exist and are tested.* |
+| **Plan 9 style user space** | Every resource is a file served by a user-space server over the 9P protocol, and every process has its own namespace. The kernel knows nothing about files or names. *Accepted in [ADR-0013](docs/adr/0013-plan9-user-space-model.md); the protocol, namespace and file-server libraries already exist and are tested.* |
 | **Compatibility outside the kernel** | Running POSIX, Linux, BSD or Redox programs is a later job for user-space layers, not for the kernel. |
 
 ## How it fits together

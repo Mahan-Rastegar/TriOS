@@ -17,12 +17,12 @@ decision, write a new ADR and mark the old one *superseded*.
 | [0008](0008-interrupt-discipline.md) | Interrupt discipline: the kernel is never interrupted | accepted |
 | [0009](0009-no-kernel-heap.md) | No kernel heap | accepted |
 | [0010](0010-kernel-address-space-layout.md) | Kernel address-space layout | accepted |
-| [0011](0011-untyped-memory-from-region-set.md) | Physical memory as regions, a bounded frame pool and untyped blocks | proposed |
+| [0011](0011-untyped-memory-from-region-set.md) | Physical memory as regions, a bounded frame pool and untyped blocks | accepted |
 | [0012](0012-fixed-priority-round-robin.md) | Fixed priorities with round-robin inside a priority | proposed |
-| [0013](0013-plan9-user-space-model.md) | Plan 9's user-space model: files, namespaces, servers and one protocol | proposed |
+| [0013](0013-plan9-user-space-model.md) | Plan 9's user-space model: files, namespaces, servers and one protocol | accepted |
 
 !!! note "About the statuses"
     ADRs 0001 to 0004 record decisions already visible in the README and the code. 0005 and 0006
-    were decided by the author on 2026-12-11, and 0008, 0009 and 0010 on 2026-12-13. 0011 is a proposal that
-    came with the code that scales RAM past 1 GiB, 0012 one that came with the Phase 3 scheduler, and 0013 the Plan 9
-    user-space model; none is accepted until the author says so.
+    were decided by the author on 2026-12-11, and 0008, 0009 and 0010 on 2026-12-13, and 0011 and 0013 on
+    2026-12-19. 0012 came with the Phase 3 scheduler and is still a proposal: it is not accepted until the author
+    says so.

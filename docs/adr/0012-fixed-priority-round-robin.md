@@ -41,6 +41,68 @@ written down.
 * **Dynamic priority aging to avoid starvation.** Fixed priorities can starve a low-priority thread. That is the
   intended behaviour (and it is how real-time systems work); a thread that must make progress gets a higher priority.
 
+## What seL4 does
+
+Sources: the seL4 release notes for the real-time (MCS) line
+(<https://docs.sel4.systems/releases/sel4/1.0.0-rt-dev.html>), the seL4 MCS tutorial
+(<https://docs.sel4.systems/Tutorials/mcs.html>) and a seL4 developer-list reply by Gerwin Klein
+(<https://mail-archive.com/devel@sel4.systems/msg03511.html>). The paper *It's Time: OS Mechanisms for Enforcing
+Asymmetric Temporal Integrity* (<https://arxiv.org/abs/1606.00111>) could not be fetched during this review, so
+anything that rests only on it is marked *unverified*.
+
+**Classic (default) kernel.**
+
+* Confirmed: the default configuration uses a **static domain scheduler** with **priority-based round-robin scheduling
+  inside each domain**. A domain is a fixed time partition; the kernel cycles through domains on a static schedule,
+  which gives strong isolation between partitions (this is what the verified configuration relies on).
+* Unverified here (widely documented, not re-checked): 256 priorities (0 to 255), a per-thread time slice with a
+  kernel-wide default, a thread yielding with `seL4_Yield`, and no priority inheritance. TriOS ADR-0012 copies the 256
+  priorities and the round-robin rule from this design.
+* Confirmed: each thread has a **maximum controlled priority** (MCP). A thread may set priorities of threads (including
+  itself) only up to its MCP, so authority over priorities is a property of the thread, held through its TCB
+  capability.
+* Scheduling happens in the kernel, not in a user-level scheduler (Klein: this includes the root task).
+
+**MCS kernel (mixed-criticality systems, optional, the real-time line).**
+
+* Confirmed: CPU time becomes a kernel object, the **scheduling context** (SC), with a **budget and a period**. A
+  thread runs only if it has an SC with budget left. If budget equals period, the SC behaves like a plain time slice
+  (round-robin). Otherwise it is a **sporadic server**: budget is replenished in refills, so a thread cannot use more
+  than its share (temporal isolation).
+* Confirmed: SCs can be passed over IPC. A **passive server** has no SC of its own and runs on the caller's SC during
+  `seL4_Call`, returning it on reply. This is seL4's answer to priority inversion across IPC: the server runs on the
+  client's budget instead of inheriting a priority.
+* Confirmed: a thread may register a **timeout (temporal exception) handler** that is told when its budget runs out.
+* Confirmed: the selection rule is still "highest priority among threads that have budget".
+* Klein's reply says the MCS kernel was not yet fully proven when written, so the classic kernel remained the default
+  and the verified one. Check the seL4 status page for the current state before relying on this.
+
+## Other options for TriOS
+
+| Option | Idea | What it gives | Cost for TriOS |
+|---|---|---|---|
+| **Fixed priorities + round-robin** (chosen) | Highest priority first; FIFO and slices inside a priority | Simple, predictable, easy to prove; drivers always preempt | Starvation by design; priority inversion once IPC exists; no CPU budgets |
+| **MLFQ** (OSTEP ch. 8) | Priorities adapt to observed behaviour; periodic boost | No tuning by the programmer; good interactive feel | Many knobs, no hard guarantee, harder to specify and prove |
+| **Round-robin only** | One queue | Simplest | No way to rank threads |
+| **Lottery / stride** (OSTEP ch. 9) | Share of CPU proportional to tickets | Fair proportional shares; stride is deterministic | Randomness or per-thread pass counters; weak latency guarantee for a driver |
+| **CFS-style fair share** | Run the thread with the least virtual runtime | Good throughput fairness on a general-purpose desktop | Tree of runtimes, heuristics, hard to state; wrong goal for a small kernel |
+| **EDF / rate-monotonic** | Priority from deadline or period | Provable deadline guarantees for periodic tasks | Needs declared periods and worst-case times; admission control; overkill before real-time use |
+| **Static time partitions** (seL4 domains) | Fixed time windows per partition | Strong isolation, simple proof, no covert timing from other partitions | Idle time is wasted inside a window; coarse; best added on top of priorities later |
+| **Scheduling contexts** (seL4 MCS) | CPU time is a capability with budget and period | Temporal isolation; passive servers fix priority inversion for IPC | A new kernel object, refill logic, timeout faults; a larger proof |
+| **Priority inheritance / ceiling** | Raise the holder's priority while it blocks a higher thread | Classic fix for inversion with locks | Needs chains and per-object bookkeeping; no locks in the kernel yet, so nothing to inherit through |
+| **User-level scheduler** | Kernel provides mechanism, a server decides | Policy lives outside the trusted code | Extra context switches and a trusted scheduler thread; seL4 keeps scheduling in the kernel |
+
+### How the options fit TriOS
+
+* The decision keeps the kernel's scheduling a pure function of the thread table. That is the cheapest thing to verify
+  and is enough for Phases 3 to 5.
+* The real design question comes with IPC in Phase 4. For priority inversion across a synchronous call there are two
+  paths: **donate the caller's slice and priority to the server** (the seL4 MCS idea, without full budgets at first),
+  or **give servers a fixed high priority** (a ceiling, the simplest). Neither is chosen here. This ADR only requires
+  that the thread table keeps priority, slice and queue position as separate fields, so either can be added.
+* Domains and budgets can be added later without changing the rule "highest priority first, then longest waiting".
+  Budgets would add a check to the "can this thread run" test; domains would add an outer loop over partitions.
+
 ## Consequences
 
 * A high-priority thread that never blocks starves everyone below it. The boot table has to be written with that in

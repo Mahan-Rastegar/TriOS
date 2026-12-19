@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-0013: Plan 9's user-space model: files, namespaces, servers and one protocol
 
-- **Status:** proposed (written 2026-12-18; not accepted until the author says so)
+- **Status:** accepted by the author on 2026-12-19 as written (namespaces in user space, 9P2000 as the one protocol;
+  written 2026-12-18)
 - **Date:** 2026-12-18
 
 ## Context

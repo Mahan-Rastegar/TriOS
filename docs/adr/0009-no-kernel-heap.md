@@ -31,7 +31,7 @@ Sizes of the static tables are compile-time constants. Running out is an error c
 ## Consequences
 
 * `MAX_THREADS = 16` and the frame bitmap are fixed. Raising them is a constant change. (The bitmap was 32 KiB and
-  covered 1 GiB of RAM when this was written. [ADR-0011](0011-untyped-memory-from-region-set.md) proposes a
+  covered 1 GiB of RAM when this was written. [ADR-0011](0011-untyped-memory-from-region-set.md) (accepted) gives a
   bitmap of 1 KiB for a bounded pool whatever the size of the machine, with the rest of RAM kept as untyped blocks.)
 * In Phase 4 memory for kernel objects should come from untyped memory handed out as capabilities (seL4 style),
   which is the same idea without a general-purpose allocator.

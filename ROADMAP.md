@@ -32,7 +32,7 @@ while it is still small.
 3. No kernel heap. Kernel objects are carved out of untyped memory handed to the root task.
 4. The kernel is sequential (one entry at a time); the multicore configuration uses a big kernel lock, as in seL4 (ADR-0005).
 5. Every design decision gets an ADR in `docs/adr/`.
-6. User space follows the Plan 9 model (ADR-0013, proposed): every resource is a file served by a user-space server over 9P2000, and every process has its own namespace, kept in user space. The kernel knows nothing about files or names.
+6. User space follows the Plan 9 model (ADR-0013, accepted): every resource is a file served by a user-space server over 9P2000, and every process has its own namespace, kept in user space. The kernel knows nothing about files or names.
 
 ## Current status
 

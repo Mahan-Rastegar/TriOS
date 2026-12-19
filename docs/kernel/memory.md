@@ -4,7 +4,7 @@
 Phase 2 added physical memory management, kernel paging and per-thread address spaces. This page describes what
 exists now. Decisions are in [ADR-0009](../adr/0009-no-kernel-heap.md) (no heap),
 [ADR-0010](../adr/0010-kernel-address-space-layout.md) (layout) and
-[ADR-0011](../adr/0011-untyped-memory-from-region-set.md) (how RAM is described, so that it scales; *proposed*).
+[ADR-0011](../adr/0011-untyped-memory-from-region-set.md) (how RAM is described, so that it scales; accepted).
 
 !!! warning "Draft"
     Written from the code. Check it against the RISC-V privileged specification (Sv39, `satp`, `sfence.vma`) and rewrite

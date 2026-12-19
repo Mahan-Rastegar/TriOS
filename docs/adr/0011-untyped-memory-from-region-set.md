@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-0011: Physical memory as regions, a bounded frame pool and untyped blocks
 
-- **Status:** proposed (written on the author's request to scale RAM past 1 GiB the way seL4 does; not decided yet)
+- **Status:** accepted by the author on 2026-12-19 as written, including the 128 MiB fallback when there is no device
+  tree (written 2026-12-15 on the author's request to scale RAM past 1 GiB the way seL4 does)
 - **Date:** 2026-12-15
 
 ## Context

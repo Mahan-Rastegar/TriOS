@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # The Plan 9 model in TriOS
 
-Status: **proposed** (ADR-0013). The libraries below exist and are tested; the services and the kernel IPC they will run
+Status: **accepted** (ADR-0013, 2026-12-19). The libraries below exist and are tested; the services and the kernel IPC they will run
 on do not exist yet.
 
 ## The four ideas, and where each lives
@@ -81,6 +81,5 @@ Tasks are ordered by what they need. Those marked "now" were done with ADR-0013;
 
 ## Open questions for the author
 
-1. Accept ADR-0013 as written (namespaces in user space, 9P2000 as the one protocol)?
-2. Should a server be allowed to answer a walk with a *capability* (an endpoint) instead of a fid, for fast paths like
+1. Should a server be allowed to answer a walk with a *capability* (an endpoint) instead of a fid, for fast paths like
    a pipe? Plan 9 keeps this in the kernel (`srv`, pipes); here it would be a second mechanism, so it is left out.

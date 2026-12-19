@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # User space
 
-TriOS user space follows the Plan 9 model, adapted to a capability microkernel (ADR-0013, proposed).
+TriOS user space follows the Plan 9 model, adapted to a capability microkernel (ADR-0013, accepted).
 
 * [The Plan 9 model in TriOS](plan9-model.md): every Plan 9 concept and the TriOS mechanism that replaces it.
 * [The 9P subset](9p-subset.md): the wire format and what `lib/ninep` accepts.
