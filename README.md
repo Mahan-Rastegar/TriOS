@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <p align="center">
-  <img src="assets/logo.svg" alt="TriOS logo: a gray triangle" width="120" height="120">
+  <img src="assets/logo.svg" alt="TriOS logo: a gray triangle outline" width="120" height="120">
 </p>
 
 <h1 align="center">TriOS</h1>

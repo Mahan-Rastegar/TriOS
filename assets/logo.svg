@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200" role="img" aria-labelledby="t">
   <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
   <title id="t">TriOS</title>
-  <!-- A flat gray equilateral triangle, centred. Mid gray reads on light and dark backgrounds. -->
-  <polygon points="100,28 172,152 28,152" fill="#808080"/>
+  <!-- A gray equilateral triangle drawn as an outline only (no fill). Mid gray reads on light and dark backgrounds. -->
+  <polygon points="100,34 166,148 34,148" fill="none" stroke="#808080" stroke-width="10" stroke-linejoin="round"/>
 </svg>
