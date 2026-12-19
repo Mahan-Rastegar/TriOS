@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-0014: Capabilities: a flat table per thread and a global derivation tree
 
-- **Status:** proposed (written with task T4.1; not accepted until the author says so)
+- **Status:** accepted by the author on 2026-12-19 as written (flat table per thread, global derivation tree; written 2026-12-19 with task T4.1)
 - **Date:** 2026-12-19
 
 ## Context

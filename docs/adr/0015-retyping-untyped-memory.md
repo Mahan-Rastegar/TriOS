@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-0015: Retyping untyped memory: a watermark per object, zeroed frames and reset on revoke
 
-- **Status:** proposed (written with task T4.3; not accepted until the author says so)
+- **Status:** accepted by the author on 2026-12-19 as written (watermark per object, zeroed frames, reset on revoke; written 2026-12-19 with task T4.3)
 - **Date:** 2026-12-19
 
 ## Context

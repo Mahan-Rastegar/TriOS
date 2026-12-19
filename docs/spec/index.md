@@ -6,7 +6,7 @@ Normative documents: what the kernel promises.
 | Document | Status |
 |---|---|
 | [System call ABI](syscall-abi.md) | version 0 (Phase 1) |
-| [Capabilities](capabilities.md) | proposed, ADR-0014 (Phase 4) |
+| [Capabilities](capabilities.md) | version 0, ADR-0014 and ADR-0015 (Phase 4) |
 | IPC | planned, Phase 4 |
 | Boot protocol | planned, Phase 4 |
 | Memory model | planned, Phase 4; untyped retyping is in [Capabilities](capabilities.md) and ADR-0015; see also [memory management](../kernel/memory.md) and [ADR-0011](../adr/0011-untyped-memory-from-region-set.md) |
