@@ -169,6 +169,9 @@ impl KernelState {
                 .is_ok()
     }
 
+    /// Meant to be called once, at boot, when every block is still in the table as the boot plan made it:
+    /// later, objects made by retyping would be given out as well.
+    ///
     /// Give the root task (thread `root`) its boot capabilities, and tell it where they are in
     /// registers `a0` to `a3` (ADR-0020):
     ///
@@ -1034,6 +1037,35 @@ mod tests {
             k.caps.lookup(0, BOOT_FIRST_FREE).unwrap().kind,
             ObjectType::Endpoint
         );
+        assert!(k.invariant_holds());
+    }
+
+    #[test]
+    fn interrupt_capabilities_and_the_control_cannot_be_retyped_or_badged() {
+        let mut k = root_kernel();
+        for kind in [0u64, 3, 6, 7, 8, 255] {
+            let cur = k.current;
+            let f = &mut k.threads[cur].frame;
+            f.x[17] = SYS_UNTYPED_RETYPE;
+            f.x[10] = BOOT_UNTYPED_FIRST as u64;
+            f.x[11] = kind;
+            f.x[12] = 4;
+            f.x[13] = BOOT_FIRST_FREE as u64;
+            k.handle_trap(SCAUSE_ECALL_FROM_U, 0);
+            assert_eq!(result(&k, 0).0, ERR_INVALID_ARG, "kind {kind}");
+            assert!(k.caps.lookup(0, BOOT_FIRST_FREE).is_err());
+        }
+        // The control is not badgeable.
+        let cur = k.current;
+        let f = &mut k.threads[cur].frame;
+        f.x[17] = crate::sched::SYS_CAP_MINT;
+        f.x[10] = BOOT_IRQ_CONTROL as u64;
+        f.x[11] = 11;
+        f.x[12] = Rights::ALL.0 as u64;
+        f.x[13] = 5;
+        k.handle_trap(SCAUSE_ECALL_FROM_U, 0);
+        assert_ne!(result(&k, 0).0, ERR_OK);
+        assert!(k.caps.lookup(0, 11).is_err());
         assert!(k.invariant_holds());
     }
 
