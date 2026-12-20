@@ -98,4 +98,10 @@ ADR-0018.
 ## What is missing
 
 Retyping to threads and other objects, mapping frames, CNodes if the flat table is outgrown,
-and the root task's initial capabilities (T4.8). This page grows one section per object when they exist.
+and CNodes if the flat table is outgrown. This page grows one section per object when they exist.
+
+## The root task's capabilities
+
+Thread 0 receives untyped capabilities for the eight largest untouched blocks (slots 1 to 8), an `IrqControl` capability (slot 9)
+and boot information in `a0` to `a3` (`KernelState::give_boot_caps`, called from `rust_kernel_init` after the memory table is
+loaded). Specification: [Capabilities](../spec/capabilities.md), ADR-0020 (proposed).

@@ -62,7 +62,7 @@ Any number that is not assigned returns `ERR_NOSYS`; the calling thread keeps ru
 | 7 | `SYS_CAP_MINT` | as 6, `a3` = badge | 0 | copy and badge an endpoint or notification capability |
 | 8 | `SYS_CAP_DELETE` | `a0` slot | 0 | empty a slot |
 | 9 | `SYS_CAP_REVOKE` | `a0` slot | 0 | remove everything derived from the capability |
-| 10 | `SYS_CAP_INFO` | `a0` slot | kind \| rights << 8 | inspect a capability |
+| 10 | `SYS_CAP_INFO` | `a0` slot | kind \| rights << 8 (\| size bits << 16 for untyped) | inspect a capability |
 | 11 | `SYS_UNTYPED_RETYPE` | `a0` untyped slot, `a1` kind, `a2` size bits, `a3` empty slot | 0 | make a frame, an endpoint or smaller untyped memory |
 | 12 | `SYS_SEND` | `a0` endpoint slot, `a1` label, `a2` to `a5` words, `a6` capability slot or all ones | 0 | send a message, wait for a receiver |
 | 13 | `SYS_RECV` | `a0` endpoint slot | label, words, badge in `a1` to `a6` | wait for a message |
@@ -75,11 +75,14 @@ Any number that is not assigned returns `ERR_NOSYS`; the calling thread keeps ru
 | 20 | `SYS_IRQ_BIND` | `a0` irq slot, `a1` notification slot | 0 | bind an interrupt to a notification |
 | 21 | `SYS_IRQ_ACK` | `a0` irq slot | 0 | enable the interrupt again |
 | 22 | `SYS_SET_FAULT_HANDLER` | `a0` thread slot, `a1` endpoint slot or all ones | 0 | send a thread's faults to an endpoint |
+| 23 | `SYS_IRQ_GET` | `a0` interrupt control slot, `a1` interrupt number, `a2` empty slot | 0 | make an interrupt capability |
 
 Calls 6 to 11 are specified in [Capabilities](capabilities.md). They use arguments `a0` to `a3`, and still change
 only `a0` and `a1`.
 
 Call 22 is specified in [Fault forwarding](faults.md); it changes only `a0` and `a1`.
+
+Call 23 is specified in [Capabilities](capabilities.md#the-root-task-and-its-boot-capabilities-t48-adr-0020-proposed); it changes only `a0` and `a1`.
 
 Calls 17 to 21 are specified in [Notifications and interrupts](notifications.md); they change only `a0` and `a1`.
 

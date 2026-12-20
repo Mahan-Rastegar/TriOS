@@ -25,9 +25,10 @@ decision, write a new ADR and mark the old one *superseded*.
 | [0016](0016-ipc-priority-handling.md) | IPC and priorities: no donation, no inheritance, fixed server priorities | accepted |
 | [0017](0017-capability-transfer-over-ipc.md) | Capability transfer over IPC: one capability per message, copied, with GRANT | accepted |
 | [0018](0018-notifications-and-interrupt-capabilities.md) | Notifications and interrupt capabilities: signal bits, bound interrupts, mask until acknowledged | accepted |
-| [0019](0019-fault-forwarding.md) | Fault forwarding: a faulting thread calls its handler; resume or end | proposed |
+| [0019](0019-fault-forwarding.md) | Fault forwarding: a faulting thread calls its handler; resume or end | accepted |
+| [0020](0020-root-task-boot-capabilities.md) | The root task's boot capabilities: the largest untyped blocks, an interrupt control, registers as boot information | proposed |
 
 !!! note "About the statuses"
     ADRs 0001 to 0004 record decisions already visible in the README and the code. 0005 and 0006
     were decided by the author on 2026-12-11, and 0008, 0009 and 0010 on 2026-12-13, and 0011, 0012 and 0013
-    on 2026-12-19. 0014 and 0015 came with Phase 4 and were accepted the same day. ADR-0016 was accepted the same day. ADR-0017 was accepted on 2026-12-20. ADR-0018 was accepted on 2026-12-20. ADR-0019 was accepted on 2026-12-20. Every ADR is now decided.
+    on 2026-12-19. 0014 and 0015 came with Phase 4 and were accepted the same day. ADR-0016 was accepted the same day. ADR-0017 was accepted on 2026-12-20. ADR-0018 was accepted on 2026-12-20. ADR-0019 was accepted on 2026-12-20. ADR-0020 (the root task's boot capabilities) is proposed and waits for the author.

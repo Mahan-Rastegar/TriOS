@@ -40,6 +40,7 @@ nav = [
     "adr/0017-capability-transfer-over-ipc.md",
     "adr/0018-notifications-and-interrupt-capabilities.md",
     "adr/0019-fault-forwarding.md",
+    "adr/0020-root-task-boot-capabilities.md",
   ] },
   { "Specification" = [
     "spec/index.md",

@@ -36,4 +36,4 @@ while it is still small.
 
 ## Current status
 
-Phases 0 to 3 are done. Phase 4 (capabilities and IPC) has started: the capability model and table (T4.1, T4.2) and untyped retyping to frames (T4.3) are in, endpoint IPC (T4.4, ADR-0016 accepted) is in; capability transfer over IPC (T4.5, ADR-0017 accepted) is in; notifications and the IRQ capability (T4.6, ADR-0018 accepted) are in; fault forwarding (T4.7, ADR-0019 accepted) is in; the root task (T4.8) is next. See `docs/` for the detailed task plan per phase.
+Phases 0 to 3 are done. Phase 4 (capabilities and IPC) has started: the capability model and table (T4.1, T4.2) and untyped retyping to frames (T4.3) are in, endpoint IPC (T4.4, ADR-0016 accepted) is in; capability transfer over IPC (T4.5, ADR-0017 accepted) is in; notifications and the IRQ capability (T4.6, ADR-0018 accepted) are in; fault forwarding (T4.7, ADR-0019 accepted) is in; the root task's boot capabilities (T4.8, ADR-0020 proposed) are in; mapping frames and thread objects are next. See `docs/` for the detailed task plan per phase.

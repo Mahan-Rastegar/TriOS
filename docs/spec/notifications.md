@@ -31,8 +31,8 @@ preempts the running thread if it outranks it (the check at the end of every tra
 
 ## Interrupt capabilities
 
-An `Irq` capability's `object` is a PLIC source number, 1 to 31, never 10 (the UART). Only the kernel creates them
-(`KernelState::grant_irq`). When a bound interrupt fires:
+An `Irq` capability's `object` is a PLIC source number, 1 to 31, never 10 (the UART). Only the kernel creates them: the root task asks it to with `SYS_IRQ_GET`
+(see [Capabilities](capabilities.md), ADR-0020), and `KernelState::grant_irq` does the same inside the kernel. When a bound interrupt fires:
 
 1. the HAL claims it and the kernel reports `ack_external_irq` as for any interrupt;
 2. the kernel signals the bound notification with the badge it was bound with (bit 0 if the capability had no badge);

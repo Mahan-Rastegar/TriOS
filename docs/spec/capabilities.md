@@ -9,7 +9,7 @@ A capability is a kernel-held record `(kind, object, rights, badge)`:
 
 | Field | Meaning |
 |---|---|
-| `kind` | what sort of object: `Untyped` 1, `Frame` 2, `Thread` 3, `Endpoint` 4, `Notification` 5, `Irq` 6 |
+| `kind` | what sort of object: `Untyped` 1, `Frame` 2, `Thread` 3, `Endpoint` 4, `Notification` 5, `Irq` 6, `IrqControl` 7 |
 | `object` | which one (a thread index, an endpoint number, ...) |
 | `rights` | a set of `READ` (1), `WRITE` (2), `GRANT` (4), `GRANT_REPLY` (8) |
 | `badge` | 0 or a word that identifies the capability to the receiver of a message; endpoint and notification capabilities only |
@@ -49,7 +49,7 @@ frame with its size in the low 12 bits (`base | bits`).
 `a2` = size as a power of two (frames: 12 or 21; untyped: 12 up to one less than the parent's); `a3` = an empty slot.
 
 * An endpoint (kind 4) or a notification (kind 5) has size 2^4 bytes (`a2` = 4) and all rights; see [Endpoint IPC](ipc.md) and
-  [Notifications and interrupts](notifications.md). `Irq` capabilities cannot be retyped: the kernel creates them.
+  [Notifications and interrupts](notifications.md). `Irq` capabilities cannot be retyped: the root task makes them with `SYS_IRQ_GET` (below).
   Their memory counts as in use while any capability to the object exists.
 * The new capability is a child of the untyped one and has its rights (frames: at most read and write).
 * The memory comes from the watermark, aligned to its size. If it does not fit, `ERR_NO_MEMORY`, and nothing changes.
@@ -90,3 +90,34 @@ A failed call changes nothing.
 
 * What an `Endpoint` capability allows, and how a capability travels in a message (one copy, needs `GRANT`; ADR-0017), is in [Endpoint IPC](ipc.md).
 * Creating threads and notifications from untyped memory (T4.6), and mapping frames (a later task).
+
+## The root task and its boot capabilities (T4.8, ADR-0020, proposed)
+
+Thread 0 is the root task. Before its first instruction the kernel gives it:
+
+| Slot | Capability |
+|---|---|
+| 0 | its own `Thread` capability, as every thread has |
+| 1 to 8 | `Untyped`, all rights: the eight largest untouched blocks of free memory, largest first (equal sizes in table order); fewer if there are fewer blocks |
+| 9 | `IrqControl`, all rights |
+| 10 | the first free slot |
+
+and in registers `a0` = number of untyped capabilities, `a1` = first untyped slot (1), `a2` = interrupt control slot (9),
+`a3` = first free slot (10). A block the kernel or anyone else has already taken memory from is never given away.
+
+`SYS_CAP_INFO` (10) returns `kind | rights << 8` and, for an `Untyped` capability, the size of the block as a power of two in
+bits 16 and up, so the root task can tell how large each block is.
+
+`SYS_IRQ_GET` (23): `a0` = slot of an `IrqControl` capability with `WRITE`, `a1` = interrupt number, `a2` = an empty slot.
+It makes an `Irq` capability (all rights, no badge) as a child of the control capability.
+
+| Error | When |
+|---|---|
+| `ERR_EMPTY_SLOT` | the control slot is empty |
+| `ERR_INVALID_ARG` | a slot is out of range; the capability is not an `IrqControl`; the interrupt is 0, 10, above 31 or too large; a capability for that interrupt already exists (copies count); a kernel table refuses |
+| `ERR_NO_RIGHT` | the control capability lacks `WRITE` |
+| `ERR_SLOT_IN_USE` | the destination slot is not empty |
+
+A refused call changes nothing. It changes only `a0` and `a1` (`a1` is 0). Revoking the control capability removes every
+`Irq` capability made from it, and the interrupts can then be handed out again. The control capability can be copied
+with fewer rights, like any other, to give a trusted server the right to make some interrupts.
