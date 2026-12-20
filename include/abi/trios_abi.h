@@ -30,6 +30,13 @@
 #define SYS_POLL       19 /* like SYS_WAIT, but returns 0 in a1 instead of blocking */
 #define SYS_IRQ_BIND   20 /* a0 = irq slot (WRITE), a1 = notification slot (WRITE); the interrupt signals it */
 #define SYS_IRQ_ACK    21 /* a0 = irq slot (WRITE); unmask the interrupt after handling it */
+#define SYS_SET_FAULT_HANDLER 22 /* a0 = thread slot (WRITE), a1 = endpoint slot (WRITE) or all ones to remove */
+
+/* Fault messages: the handler receives label FAULT_USER_EXCEPTION, words scause, sepc, stval, 0,
+ * and the badge of the endpoint capability it was set with. It answers with label 0 to resume the
+ * thread (the faulting instruction runs again) or any other label to end it. */
+#define FAULT_USER_EXCEPTION 1
+#define FAULT_REPLY_RESUME   0
 
 /* Test builds only (`make ktest`): the checker reports its verdict. a0 = 0 for pass,
  * otherwise the number of the failed check. Normal builds answer ERR_NOSYS. */

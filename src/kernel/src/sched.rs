@@ -178,6 +178,7 @@ pub const SYS_WAIT: u64 = 18;
 pub const SYS_POLL: u64 = 19;
 pub const SYS_IRQ_BIND: u64 = 20;
 pub const SYS_IRQ_ACK: u64 = 21;
+pub const SYS_SET_FAULT_HANDLER: u64 = 22;
 /// Only exists when built with the `ktest` feature; otherwise it is `ERR_NOSYS`.
 pub const SYS_KTEST_DONE: u64 = 63;
 
@@ -193,6 +194,8 @@ pub const ERR_IPC_CANCELED: u64 = 8;
 /// A message was delivered, but the capability that came with it was not (no usable slot in `a6`
 /// on the receiving side, or the sender no longer held the capability).
 pub const ERR_NO_TRANSFER: u64 = 9;
+/// Label of the message a fault handler receives for an exception in user mode.
+pub const FAULT_USER_EXCEPTION: u64 = 1;
 
 /// Life cycle of a thread slot.
 ///
@@ -270,6 +273,13 @@ pub struct Thread {
     pub ipc_badge: u64,
     /// The thread that is waiting for this one's `SYS_REPLY` (it called, and this thread received).
     pub reply_to: Option<u8>,
+    /// Where to send this thread's faults: endpoint number and the badge to deliver (ADR-0019).
+    pub fault: Option<(u8, u64)>,
+    /// The thread has faulted and waits, blocked in a call, for its handler. Its own registers
+    /// are kept as they were; the message the handler sees is in `fault_msg`.
+    pub faulted: bool,
+    /// Label and four words of the fault message.
+    pub fault_msg: [u64; 5],
 }
 
 impl Thread {
@@ -290,6 +300,9 @@ impl Thread {
             ipc_seq: 0,
             ipc_badge: 0,
             reply_to: None,
+            fault: None,
+            faulted: false,
+            fault_msg: [0; 5],
         }
     }
 }
@@ -934,6 +947,9 @@ impl KernelState {
 
         let number = thread.frame.x[17];
         let arg0 = thread.frame.x[10];
+        if number == SYS_SET_FAULT_HANDLER {
+            return self.fault_syscall();
+        }
         if (SYS_SEND..=SYS_REPLY_RECV).contains(&number) {
             return self.ipc_syscall(number);
         }
@@ -1035,6 +1051,10 @@ impl KernelState {
     fn kill_faulting_thread(&mut self, scause: u64, stval: u64) -> Event {
         let tid = self.current as u32;
         let sepc = self.threads[self.current].frame.sepc;
+        // A thread with a fault handler is not killed: it waits while the handler looks at it.
+        if self.deliver_fault(scause, sepc, stval) {
+            return Event::None;
+        }
         self.kill_current();
         Event::ThreadKilled {
             tid,
@@ -1355,7 +1375,7 @@ mod tests {
 
     #[test]
     fn unknown_syscalls_fail_with_nosys_and_zero_value() {
-        for number in [0, 22, 62, 64, 65, 999, u64::MAX] {
+        for number in [0, 23, 62, 64, 65, 999, u64::MAX] {
             let mut k = kernel();
             let (_, out) = ecall(&mut k, number, 7);
             assert_eq!(out, Event::None, "syscall {number}");
@@ -2002,6 +2022,8 @@ mod tests {
         assert_eq!(defined("SYS_POLL"), SYS_POLL);
         assert_eq!(defined("SYS_IRQ_BIND"), SYS_IRQ_BIND);
         assert_eq!(defined("SYS_IRQ_ACK"), SYS_IRQ_ACK);
+        assert_eq!(defined("SYS_SET_FAULT_HANDLER"), SYS_SET_FAULT_HANDLER);
+        assert_eq!(defined("FAULT_USER_EXCEPTION"), FAULT_USER_EXCEPTION);
         assert_eq!(defined("SYS_SEND"), SYS_SEND);
         assert_eq!(defined("SYS_RECV"), SYS_RECV);
         assert_eq!(defined("SYS_CALL"), SYS_CALL);

@@ -27,6 +27,11 @@ pub const SYS_WAIT: usize = 18;
 pub const SYS_POLL: usize = 19;
 pub const SYS_IRQ_BIND: usize = 20;
 pub const SYS_IRQ_ACK: usize = 21;
+pub const SYS_SET_FAULT_HANDLER: usize = 22;
+/// Label of a fault message; words are `scause`, `sepc`, `stval`, 0.
+pub const FAULT_USER_EXCEPTION: usize = 1;
+/// Reply label that resumes the faulted thread; any other label ends it.
+pub const FAULT_REPLY_RESUME: usize = 0;
 
 pub const ERR_OK: usize = 0;
 pub const ERR_INVALID_ARG: usize = 2;
@@ -223,6 +228,12 @@ pub fn irq_bind(irq: usize, notification: usize) -> usize {
 /// Acknowledge the interrupt capability in `irq`: it may fire again.
 pub fn irq_ack(irq: usize) -> usize {
     syscall(SYS_IRQ_ACK, irq).0
+}
+
+/// Send the faults of the thread whose capability is in `thread` to the endpoint in `endpoint`
+/// (`usize::MAX` removes the handler).
+pub fn set_fault_handler(thread: usize, endpoint: usize) -> usize {
+    syscall4(SYS_SET_FAULT_HANDLER, [thread, endpoint, 0, 0]).0
 }
 
 /// Object type (low 8 bits) and rights (next 8 bits) of the capability in `slot`, or the error code.

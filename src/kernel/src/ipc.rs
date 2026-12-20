@@ -18,8 +18,8 @@
 use crate::caps::{ObjectType, Rights, CSLOTS};
 use crate::sched::{
     BlockReason, Event, KernelState, ThreadState, ERR_EMPTY_SLOT, ERR_INVALID_ARG,
-    ERR_IPC_CANCELED, ERR_NO_REPLY, ERR_NO_RIGHT, ERR_NO_TRANSFER, ERR_OK, MAX_THREADS, SYS_CALL,
-    SYS_RECV, SYS_REPLY, SYS_REPLY_RECV, SYS_SEND,
+    ERR_IPC_CANCELED, ERR_NO_REPLY, ERR_NO_RIGHT, ERR_NO_TRANSFER, ERR_OK, FAULT_USER_EXCEPTION,
+    MAX_THREADS, SYS_CALL, SYS_RECV, SYS_REPLY, SYS_REPLY_RECV, SYS_SEND,
 };
 
 /// Endpoints that can exist at once.
@@ -207,10 +207,16 @@ impl KernelState {
     /// still arrives, with `ERR_NO_TRANSFER`.
     fn transfer(&mut self, from: usize, to: usize, badge: u64, with_cap: bool) {
         let mut regs = [0u64; 5];
-        regs[0] = self.threads[from].frame.x[LABEL];
-        regs[1..].copy_from_slice(&self.threads[from].frame.x[WORDS]);
+        let faulted = self.threads[from].faulted;
+        if faulted {
+            // A fault message: the thread's registers are left as they were.
+            regs = self.threads[from].fault_msg;
+        } else {
+            regs[0] = self.threads[from].frame.x[LABEL];
+            regs[1..].copy_from_slice(&self.threads[from].frame.x[WORDS]);
+        }
         let mut result = ERR_OK;
-        if with_cap {
+        if with_cap && !faulted {
             let (src, dst) = (
                 self.threads[from].frame.x[BADGE],
                 self.threads[to].frame.x[BADGE],
@@ -243,6 +249,11 @@ impl KernelState {
 
     /// Wake a blocked thread with an error and an empty message.
     pub(crate) fn wake_with_error(&mut self, i: usize, error: u64) {
+        if self.threads[i].faulted {
+            // Its handler is gone: a faulted thread cannot carry on without one.
+            self.kill_thread(i);
+            return;
+        }
         let t = &mut self.threads[i];
         t.frame.x[10] = error;
         for r in &mut t.frame.x[LABEL..=BADGE] {
@@ -328,9 +339,87 @@ impl KernelState {
         if self.threads[c].state == ThreadState::Blocked
             && self.threads[c].block == BlockReason::Reply(me as u8)
         {
-            self.transfer(me, c, 0, false);
-            self.wake(c);
+            if self.threads[c].faulted {
+                // The answer to a fault: label 0 resumes the thread where it faulted (the same
+                // instruction runs again, registers untouched); any other label ends it.
+                self.threads[c].faulted = false;
+                if self.threads[me].frame.x[LABEL] == 0 {
+                    self.wake(c);
+                } else {
+                    self.kill_thread(c);
+                }
+            } else {
+                self.transfer(me, c, 0, false);
+                self.wake(c);
+            }
         }
+    }
+
+    /// End a thread that is not running (a faulted thread whose handler is gone or said so).
+    fn kill_thread(&mut self, i: usize) {
+        let t = &mut self.threads[i];
+        t.state = ThreadState::Dead;
+        t.block = BlockReason::None;
+        t.faulted = false;
+        t.fault = None;
+        self.release_thread(i);
+    }
+
+    /// The current thread caused an exception in user mode. If it has a fault handler, make it
+    /// call the handler's endpoint with a fault message and return true; the thread then waits
+    /// (as in `SYS_CALL`) until the handler replies. Otherwise return false and nothing changes.
+    pub(crate) fn deliver_fault(&mut self, scause: u64, sepc: u64, stval: u64) -> bool {
+        let me = self.current;
+        let Some((ep, badge)) = self.threads[me].fault else {
+            return false;
+        };
+        if !self.endpoints.is_used(usize::from(ep)) {
+            return false;
+        }
+        let t = &mut self.threads[me];
+        t.faulted = true;
+        t.fault_msg = [FAULT_USER_EXCEPTION, scause, sepc, stval, 0];
+        self.send(me, usize::from(ep), badge, true);
+        true
+    }
+
+    /// `SYS_SET_FAULT_HANDLER`: `a0` is a `Thread` capability with `WRITE`, `a1` an endpoint
+    /// capability with `WRITE` (or `NO_SLOT` to remove the handler). The badge of the endpoint
+    /// capability is delivered with every fault of the thread.
+    pub(crate) fn fault_syscall(&mut self) -> (Event, bool) {
+        let me = self.current;
+        let (a0, a1) = (self.threads[me].frame.x[10], self.threads[me].frame.x[11]);
+        let result = self.set_fault_handler(me, a0, a1);
+        let t = &mut self.threads[me];
+        t.frame.x[10] = result.err().unwrap_or(ERR_OK);
+        t.frame.x[11] = 0;
+        (Event::None, false)
+    }
+
+    fn set_fault_handler(&mut self, me: usize, thread_slot: u64, ep_slot: u64) -> Result<(), u64> {
+        let slot = usize::try_from(thread_slot)
+            .ok()
+            .filter(|&s| s < CSLOTS)
+            .ok_or(ERR_INVALID_ARG)?;
+        let cap = self.caps.lookup(me, slot).map_err(|_| ERR_EMPTY_SLOT)?;
+        if cap.kind != ObjectType::Thread {
+            return Err(ERR_INVALID_ARG);
+        }
+        if Rights::WRITE.and(cap.rights) != Rights::WRITE {
+            return Err(ERR_NO_RIGHT);
+        }
+        let target = usize::try_from(cap.object)
+            .ok()
+            .filter(|&t| t < MAX_THREADS && self.threads[t].state != ThreadState::Dead)
+            .ok_or(ERR_INVALID_ARG)?;
+        let handler = if ep_slot == NO_SLOT {
+            None
+        } else {
+            let (ep, badge, _) = self.endpoint_of(me, ep_slot, Rights::WRITE)?;
+            Some((ep as u8, badge))
+        };
+        self.threads[target].fault = handler;
+        Ok(())
     }
 
     /// Release the client that `server` has not answered, with an error.
@@ -368,7 +457,13 @@ impl KernelState {
                     cl.state == ThreadState::Blocked && cl.block == BlockReason::Reply(i as u8)
                 }),
             };
-            waiting_ok && owes_ok
+            // A faulted thread waits for its handler in a call; a fault handler exists.
+            let fault_ok = (!t.faulted
+                || (t.state == ThreadState::Blocked
+                    && matches!(t.block, BlockReason::Call(_) | BlockReason::Reply(_))))
+                && t.fault
+                    .is_none_or(|(e, _)| self.endpoints.is_used(usize::from(e)));
+            waiting_ok && owes_ok && fault_ok
         })
     }
 
@@ -406,6 +501,11 @@ impl KernelState {
             }
             self.endpoints.free(ep);
             let e = ep as u8;
+            for t in self.threads.iter_mut() {
+                if t.fault.is_some_and(|f| f.0 == e) {
+                    t.fault = None;
+                }
+            }
             for i in 0..MAX_THREADS {
                 let b = self.threads[i].block;
                 if self.threads[i].state == ThreadState::Blocked
@@ -426,8 +526,8 @@ mod tests {
     use super::*;
     use crate::caps::Cap;
     use crate::sched::{
-        HalAction, SCAUSE_ECALL_FROM_U, SCAUSE_SUPERVISOR_TIMER, SYS_CAP_DELETE, SYS_CAP_REVOKE,
-        SYS_EXIT, SYS_GETTID, SYS_UNTYPED_RETYPE, SYS_YIELD,
+        HalAction, FAULT_USER_EXCEPTION, SCAUSE_ECALL_FROM_U, SCAUSE_SUPERVISOR_TIMER,
+        SYS_CAP_DELETE, SYS_CAP_REVOKE, SYS_EXIT, SYS_GETTID, SYS_UNTYPED_RETYPE, SYS_YIELD,
     };
     use crate::untyped::UntypedTable;
 
@@ -1034,5 +1134,270 @@ mod tests {
         // Thread 1 drops its own capability: the endpoint stays, the receiver holds one.
         call(&mut k, SYS_CAP_DELETE, 1, 0, [0; 4]);
         assert_eq!(k.endpoints.count(), 1);
+    }
+
+    const LOAD_PAGE_FAULT: u64 = 13;
+
+    /// Thread 0 (priority 9) is the fault handler and waits at endpoint 0; thread 1 has that
+    /// endpoint as its fault handler, with badge 0x77, and is the one that runs.
+    fn with_fault_handler() -> KernelState {
+        let mut k = kernel_with_endpoint(2);
+        k.set_priority(0, 9);
+        k.begin();
+        k.caps.mint((1, 1), (1, 2), Rights::ALL, 0x77).unwrap();
+        call(&mut k, SYS_RECV, 1, 0, [0; 4]); // the handler waits; thread 1 runs
+        assert_eq!(running(&k), Some(1));
+        call(&mut k, crate::sched::SYS_SET_FAULT_HANDLER, 0, 2, [0; 4]);
+        assert_eq!(regs(&k, 1)[..2], [ERR_OK, 0]);
+        k
+    }
+
+    fn fault(k: &mut KernelState) -> (HalAction, Event) {
+        let r = k.handle_trap(LOAD_PAGE_FAULT, 0xbad);
+        assert!(k.invariant_holds(), "invariant broken by the fault");
+        r
+    }
+
+    #[test]
+    fn a_fault_is_sent_to_the_handler_and_the_thread_waits_with_its_registers_intact() {
+        let mut k = with_fault_handler();
+        for (i, r) in k.threads[1].frame.x.iter_mut().enumerate().skip(1) {
+            if i != 10 && i != 11 {
+                *r = 0x7000 + i as u64;
+            }
+        }
+        let before = k.threads[1].frame;
+        let (a, ev) = fault(&mut k);
+        assert_eq!(ev, Event::None, "the thread was not killed");
+        assert_eq!(k.threads[1].state, ThreadState::Blocked);
+        assert_eq!(k.threads[1].block, BlockReason::Reply(0));
+        assert_eq!(a.next_thread_idx, 0, "the handler runs");
+        // Label, words and badge: what the handler sees.
+        assert_eq!(
+            regs(&k, 0),
+            [
+                ERR_OK,
+                FAULT_USER_EXCEPTION,
+                LOAD_PAGE_FAULT,
+                before.sepc,
+                0xbad,
+                0,
+                0x77
+            ]
+        );
+        // Resume: label 0. The thread runs again with every register as it was.
+        call(&mut k, SYS_REPLY, 0, 0, [9; 4]);
+        assert_eq!(k.threads[1].state, ThreadState::Runnable);
+        assert!(!k.threads[1].faulted);
+        assert_eq!(k.threads[1].frame.x, before.x);
+        assert_eq!(k.threads[1].frame.sepc, before.sepc);
+    }
+
+    #[test]
+    fn a_fault_waits_for_a_handler_that_is_not_listening_yet() {
+        let mut k = kernel_with_endpoint(2);
+        k.set_priority(1, 5);
+        k.begin();
+        assert_eq!(running(&k), Some(1));
+        call(&mut k, crate::sched::SYS_SET_FAULT_HANDLER, 0, 1, [0; 4]);
+        let sepc = k.threads[1].frame.sepc;
+        fault(&mut k);
+        assert_eq!(k.threads[1].block, BlockReason::Call(0));
+        assert_eq!(running(&k), Some(0));
+        k.set_priority(0, 9);
+        call(&mut k, SYS_RECV, 1, 0, [0; 4]);
+        assert_eq!(
+            regs(&k, 0)[..4],
+            [ERR_OK, FAULT_USER_EXCEPTION, LOAD_PAGE_FAULT, sepc]
+        );
+        assert_eq!(k.threads[1].block, BlockReason::Reply(0));
+    }
+
+    #[test]
+    fn a_reply_with_another_label_ends_the_faulted_thread() {
+        let mut k = with_fault_handler();
+        fault(&mut k);
+        call(&mut k, SYS_REPLY, 0, 1, [0; 4]);
+        assert_eq!(k.threads[1].state, ThreadState::Dead);
+        assert_eq!(
+            k.caps.lookup(1, 1),
+            Err(crate::caps::CapError::EmptySlot),
+            "its capabilities are gone"
+        );
+    }
+
+    #[test]
+    fn a_faulted_thread_dies_with_its_handler() {
+        let mut k = with_fault_handler();
+        fault(&mut k);
+        call(&mut k, SYS_EXIT, 0, 0, [0; 4]); // the handler exits holding the fault
+        assert_eq!(k.threads[1].state, ThreadState::Dead);
+        // A handler that receives again without replying has the same effect.
+        let mut k = with_fault_handler();
+        fault(&mut k);
+        call(&mut k, SYS_RECV, 1, 0, [0; 4]);
+        assert_eq!(k.threads[1].state, ThreadState::Dead);
+    }
+
+    #[test]
+    fn without_a_handler_a_fault_kills_as_before() {
+        let mut k = with_fault_handler();
+        call(
+            &mut k,
+            crate::sched::SYS_SET_FAULT_HANDLER,
+            0,
+            NO_SLOT,
+            [0; 4],
+        );
+        assert_eq!(regs(&k, 1)[..2], [ERR_OK, 0]);
+        let (_, ev) = fault(&mut k);
+        assert!(matches!(ev, Event::ThreadKilled { tid: 1, .. }));
+        assert_eq!(k.threads[1].state, ThreadState::Dead);
+    }
+
+    #[test]
+    fn destroying_the_handler_endpoint_removes_the_handler() {
+        let mut k = kernel_with_endpoint(2);
+        k.set_priority(1, 5);
+        k.begin();
+        call(&mut k, crate::sched::SYS_SET_FAULT_HANDLER, 0, 1, [0; 4]);
+        assert!(k.threads[1].fault.is_some());
+        // Thread 1 drops its own endpoint capability and so does thread 0 (via the kernel).
+        call(&mut k, SYS_CAP_DELETE, 1, 0, [0; 4]);
+        k.caps.delete(0, 1).unwrap();
+        k.collect_endpoints();
+        assert_eq!(k.endpoints.count(), 0);
+        assert!(k.threads[1].fault.is_none());
+        let (_, ev) = fault(&mut k);
+        assert!(matches!(ev, Event::ThreadKilled { tid: 1, .. }));
+    }
+
+    #[test]
+    fn setting_a_fault_handler_checks_the_capabilities() {
+        use crate::sched::SYS_SET_FAULT_HANDLER as SET;
+        let mut k = kernel_with_endpoint(3);
+        k.caps.copy((0, 0), (0, 4), Rights::READ).unwrap(); // a thread capability without WRITE
+        k.caps.copy((0, 1), (0, 5), Rights::READ).unwrap(); // an endpoint capability without WRITE
+        call(&mut k, SET, 4, 1, [0; 4]);
+        assert_eq!(regs(&k, 0)[..2], [ERR_NO_RIGHT, 0]);
+        call(&mut k, SET, 0, 5, [0; 4]);
+        assert_eq!(regs(&k, 0)[..2], [ERR_NO_RIGHT, 0]);
+        call(&mut k, SET, 1, 1, [0; 4]); // slot 1 is not a thread capability
+        assert_eq!(regs(&k, 0)[..2], [ERR_INVALID_ARG, 0]);
+        call(&mut k, SET, 0, 0, [0; 4]); // slot 0 is not an endpoint capability
+        assert_eq!(regs(&k, 0)[..2], [ERR_INVALID_ARG, 0]);
+        call(&mut k, SET, 9, 1, [0; 4]);
+        assert_eq!(regs(&k, 0)[..2], [ERR_EMPTY_SLOT, 0]);
+        call(&mut k, SET, 0, 9, [0; 4]);
+        assert_eq!(regs(&k, 0)[..2], [ERR_EMPTY_SLOT, 0]);
+        call(&mut k, SET, CSLOTS as u64, 1, [0; 4]);
+        assert_eq!(regs(&k, 0)[..2], [ERR_INVALID_ARG, 0]);
+        assert!(k.threads[0].fault.is_none(), "no refusal set anything");
+        // With a capability to another thread, the handler of that thread can be set.
+        k.caps
+            .insert_root(
+                0,
+                6,
+                Cap {
+                    kind: ObjectType::Thread,
+                    object: 2,
+                    rights: Rights::ALL,
+                    badge: 0,
+                },
+            )
+            .unwrap();
+        call(&mut k, SET, 6, 1, [0; 4]);
+        assert_eq!(regs(&k, 0)[..2], [ERR_OK, 0]);
+        assert!(k.threads[2].fault.is_some() && k.threads[0].fault.is_none());
+    }
+
+    #[test]
+    fn the_invariant_notices_a_faulted_thread_that_is_not_waiting() {
+        let mut k = with_fault_handler();
+        fault(&mut k);
+        assert!(k.invariant_holds());
+        k.threads[1].block = BlockReason::Sleep;
+        assert!(!k.invariant_holds());
+        let mut k = with_fault_handler();
+        k.threads[1].fault = Some((9, 0)); // an endpoint that does not exist
+        assert!(!k.invariant_holds());
+    }
+
+    #[test]
+    fn random_faults_and_handler_replies_keep_the_invariants() {
+        let mut k = kernel_with_endpoint(4);
+        for (t, p) in [9u8, 5, 5, 3].iter().enumerate() {
+            k.set_priority(t, *p);
+        }
+        k.begin();
+        // Thread 0 is the handler; 1 to 3 have it as their fault handler.
+        for t in 1..4 {
+            k.caps.mint((t, 1), (t, 2), Rights::ALL, t as u64).unwrap();
+            k.threads[t].fault = Some((0, t as u64));
+        }
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let (mut faults, mut resumed, mut ended) = (0u64, 0u64, 0u64);
+        for _ in 0..30_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let Some(me) = running(&k) else {
+                // Everybody waits for something that cannot come: free a waiter.
+                if let Some(w) =
+                    (0..4).find(|&i| matches!(k.threads[i].block, BlockReason::Recv(_)))
+                {
+                    k.wake_with_error(w, ERR_IPC_CANCELED);
+                }
+                continue;
+            };
+            if me == 0 {
+                match x % 3 {
+                    0 => {
+                        call(&mut k, SYS_RECV, 1, 0, [0; 4]);
+                    }
+                    1 => {
+                        let before: Vec<_> = (1..4).map(|t| k.threads[t].state).collect();
+                        call(&mut k, SYS_REPLY, 0, 0, [0; 4]);
+                        resumed += (1..4)
+                            .filter(|&t| {
+                                before[t - 1] == ThreadState::Blocked
+                                    && k.threads[t].state == ThreadState::Runnable
+                            })
+                            .count() as u64;
+                    }
+                    _ if x.is_multiple_of(5) => {
+                        let before: Vec<_> = (1..4).map(|t| k.threads[t].state).collect();
+                        call(&mut k, SYS_REPLY, 0, 1, [0; 4]); // end it
+                        ended += (1..4)
+                            .filter(|&t| {
+                                before[t - 1] != ThreadState::Dead
+                                    && k.threads[t].state == ThreadState::Dead
+                            })
+                            .count() as u64;
+                    }
+                    _ => {
+                        call(&mut k, SYS_RECV, 1, 0, [0; 4]);
+                    }
+                }
+            } else if x.is_multiple_of(4) {
+                fault(&mut k);
+                faults += 1;
+            } else {
+                k.handle_trap(SCAUSE_SUPERVISOR_TIMER, 0);
+            }
+            assert!(k.invariant_holds());
+            // A dead thread starts again, so that the walk goes on.
+            for t in 1..4 {
+                if k.threads[t].state == ThreadState::Dead {
+                    k.threads[t].state = ThreadState::Runnable;
+                    k.threads[t].fault = Some((0, t as u64));
+                    k.enqueue_tail(t);
+                }
+            }
+        }
+        assert!(
+            faults > 100 && resumed > 10,
+            "faults {faults}, resumed {resumed}, ended {ended}"
+        );
     }
 }
