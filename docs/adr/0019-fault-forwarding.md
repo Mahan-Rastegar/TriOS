@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-0019: Fault forwarding: a faulting thread calls its handler; resume or end
 
-- **Status:** proposed (written 2026-12-20 with task T4.7; waiting for the author's decision)
+- **Status:** accepted by the author on 2026-12-20 (written the same day with task T4.7)
 - **Date:** 2026-12-20
 
 ## Context

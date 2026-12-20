@@ -30,4 +30,4 @@ decision, write a new ADR and mark the old one *superseded*.
 !!! note "About the statuses"
     ADRs 0001 to 0004 record decisions already visible in the README and the code. 0005 and 0006
     were decided by the author on 2026-12-11, and 0008, 0009 and 0010 on 2026-12-13, and 0011, 0012 and 0013
-    on 2026-12-19. 0014 and 0015 came with Phase 4 and were accepted the same day. ADR-0016 was accepted the same day. ADR-0017 was accepted on 2026-12-20. ADR-0018 was accepted on 2026-12-20. ADR-0019 (fault forwarding) is proposed and waits for the author.
+    on 2026-12-19. 0014 and 0015 came with Phase 4 and were accepted the same day. ADR-0016 was accepted the same day. ADR-0017 was accepted on 2026-12-20. ADR-0018 was accepted on 2026-12-20. ADR-0019 was accepted on 2026-12-20. Every ADR is now decided.

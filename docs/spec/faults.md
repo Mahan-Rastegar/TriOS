@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Fault forwarding (version 0)
 
-Normative. Decision record: ADR-0019 (proposed). Implementation: `src/kernel/src/ipc.rs` (`deliver_fault`,
+Normative. Decision record: ADR-0019 (accepted). Implementation: `src/kernel/src/ipc.rs` (`deliver_fault`,
 `set_fault_handler`). Numbers are in [System call ABI](syscall-abi.md) and `include/abi/trios_abi.h`.
 
 ## Setting a handler

@@ -48,7 +48,7 @@ it is taken back.
   Limit: the host tests call the trap handler with an interrupt number; no device in the QEMU test image interrupts, so the
   PLIC enable and disable path is built and linked but never triggered.
 
-* T4.7 (2026-12-20): ADR-0019 (proposed). `SYS_SET_FAULT_HANDLER` gives a thread an endpoint and badge for its faults.
+* T4.7 (2026-12-20): ADR-0019 (accepted). `SYS_SET_FAULT_HANDLER` gives a thread an endpoint and badge for its faults.
   A user exception makes the thread call that endpoint with label 1 and the words scause, sepc, stval, 0; its registers
   are not touched. The handler's reply resumes it (label 0, the instruction runs again) or ends it (any other label). A
   faulted thread is ended if its handler dies, receives again without replying, or its endpoint goes. The handler cannot yet
