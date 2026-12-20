@@ -38,12 +38,14 @@ nav = [
     "adr/0015-retyping-untyped-memory.md",
     "adr/0016-ipc-priority-handling.md",
     "adr/0017-capability-transfer-over-ipc.md",
+    "adr/0018-notifications-and-interrupt-capabilities.md",
   ] },
   { "Specification" = [
     "spec/index.md",
     "spec/syscall-abi.md",
     "spec/capabilities.md",
     "spec/ipc.md",
+    "spec/notifications.md",
   ] },
   { "Kernel" = [
     "kernel/index.md",

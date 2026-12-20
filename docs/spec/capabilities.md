@@ -45,11 +45,12 @@ An `Untyped` capability's `object` is an index into the kernel's table of untype
 of two, and how much has been handed out, the *watermark*). A `Frame` capability's `object` is the physical address of the
 frame with its size in the low 12 bits (`base | bits`).
 
-`SYS_UNTYPED_RETYPE` (11): `a0` = slot of an untyped capability that has the `WRITE` right; `a1` = kind (1 untyped, 2 frame, 4 endpoint);
+`SYS_UNTYPED_RETYPE` (11): `a0` = slot of an untyped capability that has the `WRITE` right; `a1` = kind (1 untyped, 2 frame, 4 endpoint, 5 notification);
 `a2` = size as a power of two (frames: 12 or 21; untyped: 12 up to one less than the parent's); `a3` = an empty slot.
 
-* An endpoint (kind 4) has size 2^4 bytes (`a2` = 4) and all rights; see [Endpoint IPC](ipc.md). Its memory counts as in use
-  while any capability to the endpoint exists.
+* An endpoint (kind 4) or a notification (kind 5) has size 2^4 bytes (`a2` = 4) and all rights; see [Endpoint IPC](ipc.md) and
+  [Notifications and interrupts](notifications.md). `Irq` capabilities cannot be retyped: the kernel creates them.
+  Their memory counts as in use while any capability to the object exists.
 * The new capability is a child of the untyped one and has its rights (frames: at most read and write).
 * The memory comes from the watermark, aligned to its size. If it does not fit, `ERR_NO_MEMORY`, and nothing changes.
 * A frame is zeroed before the thread runs again.

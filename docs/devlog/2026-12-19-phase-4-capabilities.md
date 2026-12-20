@@ -41,6 +41,13 @@ it is taken back.
   endpoint capability. If the copy fails the message still arrives with `ERR_NO_TRANSFER`. Replies carry none. The larger
   transfer buffer is moved to the frame-mapping work.
 
-**Not done yet:** T4.6 to T4.8 (notifications, fault forwarding, root task), mapping frames, retyping to threads.
+* T4.6 (2026-12-20): ADR-0018 (proposed). Notifications are a word of signal bits (`SYS_SIGNAL`, `SYS_WAIT`, `SYS_POLL`),
+  made from untyped memory like endpoints. An `Irq` capability (made by the kernel) is bound to a notification with
+  `SYS_IRQ_BIND`; when the device interrupts, the kernel signals the notification, disables the source in the PLIC and
+  waits for `SYS_IRQ_ACK`. `HalAction` gained two masks and the HAL a function to enable and disable a PLIC source.
+  Limit: the host tests call the trap handler with an interrupt number; no device in the QEMU test image interrupts, so the
+  PLIC enable and disable path is built and linked but never triggered.
+
+**Not done yet:** T4.7 and T4.8 (fault forwarding, root task), mapping frames, retyping to threads.
 The capability, retype and IPC system calls have no end-to-end test on the real image; the host tests cover them, and the production
 user programs do not call them yet.

@@ -87,7 +87,14 @@ endpoint capability's `object` is the index. It holds no message and no queue: w
 thread table for the longest `ipc_seq`. It is freed (and its waiters released) when the last capability goes.
 Specification: [Endpoint IPC](../spec/ipc.md), ADR-0016.
 
+## Notification (`notify::NotificationTable`) and interrupt table (`notify::IrqTable`)
+
+Up to 16 notifications, each `(used, base, word)`; `word` holds the signal bits nobody has taken yet. A notification
+capability's `object` is the index. `IrqTable` records, for each PLIC source 1 to 31, which notification and badge it is
+bound to and whether it is masked until acknowledged. Specification: [Notifications and interrupts](../spec/notifications.md),
+ADR-0018.
+
 ## What is missing
 
-Notifications (T4.6), retyping to threads and other objects, mapping frames, CNodes if the flat table is outgrown,
+Fault forwarding (T4.7), retyping to threads and other objects, mapping frames, CNodes if the flat table is outgrown,
 and the root task's initial capabilities (T4.8). This page grows one section per object when they exist.

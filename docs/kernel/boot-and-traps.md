@@ -88,7 +88,7 @@ The offsets in `traps.S`, the C `TrapFrame` and the Rust `TrapFrame` must agree.
 2. Applies it: switch `satp` (address space) or flush the TLB, re-arm the timer, acknowledge an external interrupt.
 3. Returns the frame of the thread to run next (`rust_get_thread_frame(action.next_thread_idx)`).
 
-All five fields of `HalAction` are used: `next_thread_idx` (which frame to resume), `next_timer_cmp` (when the next tick is due), `next_satp` (the address space to switch to; the HAL writes it, followed by `sfence.vma`, only when it is non-zero and differs from the current one), `flush_tlb` (a flush without a switch) and `ack_external_irq` (the PLIC interrupt number to complete).
+All seven fields of `HalAction` are used (the last two, `irq_enable_mask` and `irq_disable_mask`, are bit masks of PLIC sources to enable and disable, for interrupts bound to notifications; the HAL disables before it completes the claim and enables after): `next_thread_idx` (which frame to resume), `next_timer_cmp` (when the next tick is due), `next_satp` (the address space to switch to; the HAL writes it, followed by `sfence.vma`, only when it is non-zero and differs from the current one), `flush_tlb` (a flush without a switch) and `ack_external_irq` (the PLIC interrupt number to complete).
 
 ## 6. What the Rust side does (`src/kernel/src/sched.rs`)
 

@@ -17,7 +17,7 @@
 | H5 | For a supervisor external interrupt, `irq` is the number claimed from the PLIC (0 if none) and `irq_data` the byte read from the UART (`u64::MAX` if none). | `hal_dispatch_trap` |
 | H6 | `current` indexes the thread that was running when the trap happened. | the HAL only resumes the frame the core returned last |
 | H7 | `restore_user_context(frame)` resumes user mode with exactly the registers, `sepc` and `sstatus` in `frame`, and does not return. | `traps.S` |
-| H8 | The HAL performs the `HalAction` it gets: switches to `next_thread_idx` (or halts when it is `NO_THREAD`), re-arms the timer if `next_timer_cmp != 0`, completes the interrupt in `ack_external_irq`. | `hal_dispatch_trap` |
+| H8 | The HAL performs the `HalAction` it gets: switches to `next_thread_idx` (or halts when it is `NO_THREAD`), re-arms the timer if `next_timer_cmp != 0`, completes the interrupt in `ack_external_irq`, disables the PLIC sources in `irq_disable_mask` (before completing) and enables those in `irq_enable_mask` (after). | `hal_dispatch_trap` |
 | H9 | `rust_get_thread_frame(i)` returns a pointer that stays valid, since the thread table is a static array. | `ffi.rs` |
 | H10 | A trap taken while kernel code runs never reaches the core; it ends in `hal_kernel_fault`. | `trap_entry` (`sscratch == 0`) |
 | H11 | The core's console and power functions (`plat_uart_putc`, `plat_poweroff`) only have the effect their names say. They are not used by the verified part. | `console.rs` |

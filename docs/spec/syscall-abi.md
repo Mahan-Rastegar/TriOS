@@ -69,9 +69,16 @@ Any number that is not assigned returns `ERR_NOSYS`; the calling thread keeps ru
 | 14 | `SYS_CALL` | like `SYS_SEND` | the reply, as for `SYS_RECV` | send and wait for the answer |
 | 15 | `SYS_REPLY` | `a1` label, `a2` to `a5` words | 0 | answer the caller being served |
 | 16 | `SYS_REPLY_RECV` | `a0` endpoint slot, message | as `SYS_RECV` | reply, then wait for the next message |
+| 17 | `SYS_SIGNAL` | `a0` notification slot | 0 | set signal bits |
+| 18 | `SYS_WAIT` | `a0` notification slot | the bits | take the bits, block while there are none |
+| 19 | `SYS_POLL` | `a0` notification slot | the bits | take the bits without blocking |
+| 20 | `SYS_IRQ_BIND` | `a0` irq slot, `a1` notification slot | 0 | bind an interrupt to a notification |
+| 21 | `SYS_IRQ_ACK` | `a0` irq slot | 0 | enable the interrupt again |
 
 Calls 6 to 11 are specified in [Capabilities](capabilities.md). They use arguments `a0` to `a3`, and still change
 only `a0` and `a1`.
+
+Calls 17 to 21 are specified in [Notifications and interrupts](notifications.md); they change only `a0` and `a1`.
 
 Calls 12 to 16 are specified in [Endpoint IPC](ipc.md). They are the one exception to "only `a0` and `a1` change": a message
 is carried in `a1` to `a5` and a receive also returns a badge in `a6`, so these calls may change `a0` to `a6`. They never

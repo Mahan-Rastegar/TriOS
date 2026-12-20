@@ -68,7 +68,7 @@ There is no system call to change a priority or a domain yet: that takes authori
 
 `SYS_SEND`, `SYS_RECV`, `SYS_CALL` and `SYS_REPLY_RECV` can block the caller (`Send`, `Recv`, `Call`, `Reply` reasons). The partner
 that completes the exchange wakes it to the back of its priority's queue; the usual priority check at the end of the trap
-lets a more important woken thread run at once. Priorities are never changed by IPC (ADR-0016).
+lets a more important woken thread run at once. Priorities are never changed by IPC (ADR-0016). `SYS_WAIT` blocks the same way (reason `Wait`) until a signal, which can also come from an interrupt (ADR-0018).
 
 ## Invariant
 
@@ -79,6 +79,7 @@ lets a more important woken thread run at once. Priorities are never changed by 
 3. No `Runnable` thread of the open domain has a higher priority than the `Running` one (strict priority).
 4. The `Running` thread belongs to the open domain, and work conservation holds inside that domain.
 5. The IPC state is consistent (`ipc_invariant_holds`): reply links match, waiters wait at existing endpoints.
+6. Notification waiters and interrupt bindings are consistent (`notify_invariant_holds`).
 
 Consequently the scheduler never selects a thread that is `Dead`, `Blocked` or `Inactive`.
 It is checked by unit tests, including a randomized walk over ticks, yields, exits, blocking, waking and priority
