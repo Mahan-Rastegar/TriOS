@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-0017: Capability transfer over IPC: one capability per message, copied, with GRANT
 
-- **Status:** proposed (written 2026-12-20 with task T4.5; waiting for the author's decision)
+- **Status:** accepted by the author on 2026-12-20 (written the same day with task T4.5)
 - **Date:** 2026-12-20
 
 ## Context

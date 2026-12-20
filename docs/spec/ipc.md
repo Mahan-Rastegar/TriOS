@@ -39,7 +39,7 @@ A message is one **label** and four **words**, all 64 bits wide, carried in regi
 A refused call changes nothing except `a0` (the error) and `a1` (0). The error codes are `ERR_INVALID_ARG` (slot out of
 range, or not an endpoint capability), `ERR_EMPTY_SLOT`, `ERR_NO_RIGHT`, `ERR_NO_REPLY` and (on receive only) `ERR_NO_TRANSFER`.
 
-## Capabilities in a message (ADR-0017, proposed)
+## Capabilities in a message (ADR-0017, accepted)
 
 `a6` is also an argument. When sending (`SYS_SEND`, `SYS_CALL`), `a6` is the slot of a capability to hand over, or
 all ones (`NO_SLOT`) for none. When receiving (`SYS_RECV`, `SYS_REPLY_RECV`), `a6` is the empty slot in which to
