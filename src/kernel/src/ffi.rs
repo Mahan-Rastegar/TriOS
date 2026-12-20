@@ -404,6 +404,10 @@ pub unsafe extern "C" fn rust_kernel_init(
     k.init_threads(&inits[..specs.len()]);
     // The untyped blocks are known to the core as objects; no thread holds a capability to them yet.
     k.load_untyped(&(*core::ptr::addr_of!(PLAN)).untyped);
+    // Thread 0 is the root task: it gets the capabilities to the free memory and to interrupts.
+    if !specs.is_empty() {
+        k.give_boot_caps(0);
+    }
     for (i, spec) in specs.iter().enumerate() {
         k.set_priority(i, spec.priority);
         k.set_slice(i, spec.slice_ticks);

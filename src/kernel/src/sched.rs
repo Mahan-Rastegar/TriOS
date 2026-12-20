@@ -179,6 +179,7 @@ pub const SYS_POLL: u64 = 19;
 pub const SYS_IRQ_BIND: u64 = 20;
 pub const SYS_IRQ_ACK: u64 = 21;
 pub const SYS_SET_FAULT_HANDLER: u64 = 22;
+pub const SYS_IRQ_GET: u64 = 23;
 /// Only exists when built with the `ktest` feature; otherwise it is `ERR_NOSYS`.
 pub const SYS_KTEST_DONE: u64 = 63;
 
@@ -347,9 +348,17 @@ fn cap_call(
             }
             r
         }
-        SYS_CAP_INFO => caps
-            .lookup(me, first)
-            .map(|c| u64::from(c.kind as u8) | (u64::from(c.rights.0) << 8)),
+        SYS_CAP_INFO => caps.lookup(me, first).map(|c| {
+            // Untyped capabilities also tell their size, as a power of two, in bits 16 and up.
+            let size = match c.kind {
+                ObjectType::Untyped => usize::try_from(c.object)
+                    .ok()
+                    .and_then(|i| untyped.get(i))
+                    .map_or(0, |(_, bits)| u64::from(bits)),
+                _ => 0,
+            };
+            u64::from(c.kind as u8) | (u64::from(c.rights.0) << 8) | (size << 16)
+        }),
         _ => {
             let Some(second) = slot(a[1]) else {
                 return (ERR_INVALID_ARG, 0);
@@ -947,6 +956,9 @@ impl KernelState {
 
         let number = thread.frame.x[17];
         let arg0 = thread.frame.x[10];
+        if number == SYS_IRQ_GET {
+            return self.irq_get_syscall();
+        }
         if number == SYS_SET_FAULT_HANDLER {
             return self.fault_syscall();
         }
@@ -1375,7 +1387,7 @@ mod tests {
 
     #[test]
     fn unknown_syscalls_fail_with_nosys_and_zero_value() {
-        for number in [0, 23, 62, 64, 65, 999, u64::MAX] {
+        for number in [0, 24, 62, 64, 65, 999, u64::MAX] {
             let mut k = kernel();
             let (_, out) = ecall(&mut k, number, 7);
             assert_eq!(out, Event::None, "syscall {number}");
@@ -1420,7 +1432,7 @@ mod tests {
 
     #[test]
     fn syscalls_change_only_a0_and_a1() {
-        for number in [SYS_PUTC, SYS_YIELD, SYS_GETTID, 999] {
+        for number in [SYS_PUTC, SYS_YIELD, SYS_GETTID, SYS_IRQ_GET, 999] {
             let mut k = kernel();
             for (i, r) in k.threads[0].frame.x.iter_mut().enumerate() {
                 *r = 0x1111_0000 + i as u64;
@@ -2023,6 +2035,7 @@ mod tests {
         assert_eq!(defined("SYS_IRQ_BIND"), SYS_IRQ_BIND);
         assert_eq!(defined("SYS_IRQ_ACK"), SYS_IRQ_ACK);
         assert_eq!(defined("SYS_SET_FAULT_HANDLER"), SYS_SET_FAULT_HANDLER);
+        assert_eq!(defined("SYS_IRQ_GET"), SYS_IRQ_GET);
         assert_eq!(defined("FAULT_USER_EXCEPTION"), FAULT_USER_EXCEPTION);
         assert_eq!(defined("SYS_SEND"), SYS_SEND);
         assert_eq!(defined("SYS_RECV"), SYS_RECV);

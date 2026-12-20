@@ -28,6 +28,7 @@ pub const SYS_POLL: usize = 19;
 pub const SYS_IRQ_BIND: usize = 20;
 pub const SYS_IRQ_ACK: usize = 21;
 pub const SYS_SET_FAULT_HANDLER: usize = 22;
+pub const SYS_IRQ_GET: usize = 23;
 /// Label of a fault message; words are `scause`, `sepc`, `stval`, 0.
 pub const FAULT_USER_EXCEPTION: usize = 1;
 /// Reply label that resumes the faulted thread; any other label ends it.
@@ -100,6 +101,16 @@ pub fn cap_revoke(slot: usize) -> usize {
 /// Kinds of object `untyped_retype` can make.
 pub const KIND_UNTYPED: usize = 1;
 pub const KIND_FRAME: usize = 2;
+/// Object type of the capability that allows `irq_get`.
+pub const KIND_IRQ_CONTROL: usize = 7;
+
+/// The root task's boot capabilities (ADR-0020): untyped memory in slots 1 to 8 (as many as there are;
+/// the count is in register a0 at start, the first slot in a1), the interrupt control in slot 9 (a2),
+/// and the first free slot is 10 (a3).
+pub const BOOT_UNTYPED_FIRST: usize = 1;
+pub const BOOT_UNTYPED_MAX: usize = 8;
+pub const BOOT_IRQ_CONTROL: usize = 9;
+pub const BOOT_FIRST_FREE: usize = 10;
 
 /// Cut a new object out of the untyped memory in `ut` (a slot with the `WRITE` right): `kind` is
 /// `KIND_UNTYPED` (smaller untyped memory) or `KIND_FRAME` (2^12 or 2^21 bytes, zeroed), `bits` its size as
@@ -234,6 +245,12 @@ pub fn irq_ack(irq: usize) -> usize {
 /// (`usize::MAX` removes the handler).
 pub fn set_fault_handler(thread: usize, endpoint: usize) -> usize {
     syscall4(SYS_SET_FAULT_HANDLER, [thread, endpoint, 0, 0]).0
+}
+
+/// Make an interrupt capability for `irq` in the empty slot `dst`, using the interrupt control in
+/// `control` (a slot with the `WRITE` right). Returns the error code (0 on success).
+pub fn irq_get(control: usize, irq: usize, dst: usize) -> usize {
+    syscall4(SYS_IRQ_GET, [control, irq, dst, 0]).0
 }
 
 /// Object type (low 8 bits) and rights (next 8 bits) of the capability in `slot`, or the error code.

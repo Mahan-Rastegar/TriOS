@@ -29,6 +29,8 @@ pub enum ObjectType {
     Endpoint = 4,
     Notification = 5,
     Irq = 6,
+    /// The right to make `Irq` capabilities (`SYS_IRQ_GET`); one exists, held by the root task.
+    IrqControl = 7,
 }
 
 impl ObjectType {
@@ -233,7 +235,7 @@ impl CapSpace {
         if self.slots[d].cap.is_some() {
             return Err(CapError::SlotInUse);
         }
-        if parent.kind != ObjectType::Untyped {
+        if !matches!(parent.kind, ObjectType::Untyped | ObjectType::IrqControl) {
             return Err(CapError::OutOfRange);
         }
         self.slots[d] = Slot {
@@ -379,7 +381,13 @@ impl CapSpace {
                         | ObjectType::Notification
                 )
                 && cap.badge == 0;
-            if !(carved || (cap.kind == parent.kind && cap.object == parent.object && badge_ok))
+            // An interrupt capability is made from the interrupt control capability.
+            let issued = parent.kind == ObjectType::IrqControl
+                && cap.kind == ObjectType::Irq
+                && cap.badge == 0;
+            if !(carved
+                || issued
+                || (cap.kind == parent.kind && cap.object == parent.object && badge_ok))
                 || !cap.rights.is_subset_of(parent.rights)
             {
                 return false;
@@ -656,6 +664,73 @@ mod tests {
         corrupt(8, &|c| c.slots[root].parent = kid as u16);
         // An empty slot with a parent.
         corrupt(9, &|c| c.slots[5].parent = 0);
+    }
+
+    fn irq_control() -> Cap {
+        Cap {
+            kind: ObjectType::IrqControl,
+            object: 0,
+            rights: Rights::ALL,
+            badge: 0,
+        }
+    }
+
+    fn irq(n: u64) -> Cap {
+        Cap {
+            kind: ObjectType::Irq,
+            object: n,
+            rights: Rights::ALL,
+            badge: 0,
+        }
+    }
+
+    #[test]
+    fn an_interrupt_control_makes_interrupt_capabilities_and_nothing_else() {
+        let mut c = CapSpace::new();
+        c.insert_root(0, 0, irq_control()).unwrap();
+        c.insert_child((0, 0), (0, 1), irq(5)).unwrap();
+        assert!(c.invariant_holds());
+        assert!(c.is_descendant(1, 0));
+        // Only untyped memory and the control can have such children.
+        c.insert_root(0, 2, ep(1)).unwrap();
+        assert_eq!(
+            c.insert_child((0, 2), (0, 3), irq(6)),
+            Err(CapError::OutOfRange)
+        );
+    }
+
+    #[test]
+    fn the_invariant_rejects_wrong_children_of_an_interrupt_control() {
+        let build = |child: Cap| {
+            let mut c = CapSpace::new();
+            c.insert_root(0, 0, irq_control()).unwrap();
+            c.slots[1] = Slot {
+                cap: Some(child),
+                parent: 0,
+            };
+            c
+        };
+        assert!(build(irq(5)).invariant_holds());
+        let mut badged = irq(5);
+        badged.badge = 1;
+        assert!(
+            !build(badged).invariant_holds(),
+            "an Irq child has no badge"
+        );
+        assert!(!build(ep(1)).invariant_holds(), "an endpoint child");
+        // A copy of the control is fine; a control for another object is not.
+        assert!(build(irq_control()).invariant_holds());
+        let mut other = irq_control();
+        other.object = 1;
+        assert!(!build(other).invariant_holds(), "another control");
+        // An Irq capability is not a child of untyped memory.
+        let mut c = CapSpace::new();
+        c.insert_root(0, 0, untyped_cap(0)).unwrap();
+        c.slots[1] = Slot {
+            cap: Some(irq(5)),
+            parent: 0,
+        };
+        assert!(!c.invariant_holds());
     }
 
     #[test]

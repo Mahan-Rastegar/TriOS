@@ -18,7 +18,7 @@
 #define SYS_CAP_MINT   7  /* as COPY, and a3 = badge (not 0)                     */
 #define SYS_CAP_DELETE 8  /* a0 = slot                                           */
 #define SYS_CAP_REVOKE 9  /* a0 = slot; removes everything derived from it       */
-#define SYS_CAP_INFO   10 /* a0 = slot; returns object type | rights << 8 in a1 */
+#define SYS_CAP_INFO   10 /* a0 = slot; returns object type | rights << 8 (| size bits << 16 for untyped) in a1 */
 #define SYS_UNTYPED_RETYPE 11 /* a0 = untyped slot, a1 = kind (1 untyped, 2 frame), a2 = size bits, a3 = empty slot */
 #define SYS_SEND       12 /* a0 = endpoint slot, a1 = label, a2..a5 = words, a6 = slot of a capability to send (needs GRANT) or all ones; returns at once if a receiver waits, else blocks */
 #define SYS_RECV       13 /* a0 = endpoint slot, a6 = empty slot for a capability or all ones; returns a1 = label, a2..a5 = words, a6 = badge */
@@ -31,6 +31,7 @@
 #define SYS_IRQ_BIND   20 /* a0 = irq slot (WRITE), a1 = notification slot (WRITE); the interrupt signals it */
 #define SYS_IRQ_ACK    21 /* a0 = irq slot (WRITE); unmask the interrupt after handling it */
 #define SYS_SET_FAULT_HANDLER 22 /* a0 = thread slot (WRITE), a1 = endpoint slot (WRITE) or all ones to remove */
+#define SYS_IRQ_GET    23 /* a0 = IrqControl slot (WRITE), a1 = irq number, a2 = empty slot for the new Irq capability */
 
 /* Fault messages: the handler receives label FAULT_USER_EXCEPTION, words scause, sepc, stval, 0,
  * and the badge of the endpoint capability it was set with. It answers with label 0 to resume the

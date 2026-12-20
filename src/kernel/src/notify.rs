@@ -11,6 +11,7 @@
 //! PLIC until the handler acknowledges it with `SYS_IRQ_ACK`.
 
 use crate::caps::{ObjectType, Rights, CSLOTS};
+use crate::sched::ERR_SLOT_IN_USE;
 use crate::sched::{
     BlockReason, Event, KernelState, ThreadState, ERR_EMPTY_SLOT, ERR_INVALID_ARG,
     ERR_IPC_CANCELED, ERR_NO_RIGHT, ERR_OK, MAX_THREADS, SYS_IRQ_ACK, SYS_IRQ_BIND, SYS_POLL,
@@ -22,6 +23,12 @@ pub const MAX_NOTIFICATIONS: usize = 16;
 
 /// Bits of a notification's memory in its untyped object (16 bytes).
 pub const NOTIFICATION_BITS: u32 = 4;
+
+/// Where the root task finds its boot capabilities (ADR-0020).
+pub const BOOT_UNTYPED_FIRST: usize = 1;
+pub const BOOT_UNTYPED_MAX: usize = 8;
+pub const BOOT_IRQ_CONTROL: usize = 9;
+pub const BOOT_FIRST_FREE: usize = 10;
 
 /// The highest interrupt number that can be bound (the PLIC enable word covers 1 to 31).
 pub const MAX_IRQ: u32 = 31;
@@ -160,6 +167,102 @@ impl KernelState {
                     },
                 )
                 .is_ok()
+    }
+
+    /// Give the root task (thread `root`) its boot capabilities, and tell it where they are in
+    /// registers `a0` to `a3` (ADR-0020):
+    ///
+    /// * slots `BOOT_UNTYPED_FIRST` to `BOOT_UNTYPED_FIRST + BOOT_UNTYPED_MAX - 1`: untyped
+    ///   capabilities for the largest blocks of free memory, the largest first;
+    /// * slot `BOOT_IRQ_CONTROL`: the interrupt control capability;
+    /// * `a0` = how many untyped capabilities, `a1` = the first untyped slot, `a2` = the
+    ///   interrupt control slot, `a3` = the first slot that is still empty.
+    pub fn give_boot_caps(&mut self, root: usize) {
+        let mut blocks: [(u64, usize); crate::untyped::MAX_UT_OBJECTS] =
+            [(0, 0); crate::untyped::MAX_UT_OBJECTS];
+        let mut n = 0;
+        // Only the blocks of the boot table, in order, and only those nobody has taken from yet.
+        for i in 0..crate::untyped::MAX_UT_OBJECTS {
+            if let Some((_, bits)) = self.untyped.get(i) {
+                if self.untyped.watermark(i) == Some(0) {
+                    blocks[n] = (u64::from(bits), i);
+                    n += 1;
+                }
+            }
+        }
+        // The largest first; of two of the same size, the one that comes first in the table.
+        blocks[..n].sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        let given = n.min(BOOT_UNTYPED_MAX);
+        for (k, &(_, idx)) in blocks[..given].iter().enumerate() {
+            let cap = crate::caps::Cap {
+                kind: ObjectType::Untyped,
+                object: idx as u64,
+                rights: Rights::ALL,
+                badge: 0,
+            };
+            let _ = self.caps.insert_root(root, BOOT_UNTYPED_FIRST + k, cap);
+        }
+        let control = crate::caps::Cap {
+            kind: ObjectType::IrqControl,
+            object: 0,
+            rights: Rights::ALL,
+            badge: 0,
+        };
+        let _ = self.caps.insert_root(root, BOOT_IRQ_CONTROL, control);
+        let x = &mut self.threads[root].frame.x;
+        x[10] = given as u64;
+        x[11] = BOOT_UNTYPED_FIRST as u64;
+        x[12] = BOOT_IRQ_CONTROL as u64;
+        x[13] = BOOT_FIRST_FREE as u64;
+    }
+
+    /// `SYS_IRQ_GET`: `a0` = slot of the interrupt control capability, `a1` = interrupt number,
+    /// `a2` = empty slot for the new `Irq` capability. At most one capability exists for each
+    /// interrupt at a time; it is a child of the control capability, so revoking that takes
+    /// them all back.
+    pub(crate) fn irq_get_syscall(&mut self) -> (Event, bool) {
+        let me = self.current;
+        let x = self.threads[me].frame.x;
+        let result = self.irq_get(me, x[10], x[11], x[12]);
+        let t = &mut self.threads[me];
+        t.frame.x[10] = result.err().unwrap_or(ERR_OK);
+        t.frame.x[11] = 0;
+        (Event::None, false)
+    }
+
+    fn irq_get(&mut self, me: usize, control: u64, irq: u64, dst: u64) -> Result<(), u64> {
+        let slot = |v: u64| usize::try_from(v).ok().filter(|&s| s < CSLOTS);
+        let control = slot(control).ok_or(ERR_INVALID_ARG)?;
+        let dst = slot(dst).ok_or(ERR_INVALID_ARG)?;
+        let cap = self.caps.lookup(me, control).map_err(|_| ERR_EMPTY_SLOT)?;
+        if cap.kind != ObjectType::IrqControl {
+            return Err(ERR_INVALID_ARG);
+        }
+        if Rights::WRITE.and(cap.rights) != Rights::WRITE {
+            return Err(ERR_NO_RIGHT);
+        }
+        let irq = u32::try_from(irq)
+            .ok()
+            .filter(|&i| irq_is_grantable(i))
+            .ok_or(ERR_INVALID_ARG)?;
+        if self
+            .caps
+            .any(|c| c.kind == ObjectType::Irq && c.object == u64::from(irq))
+        {
+            return Err(ERR_INVALID_ARG);
+        }
+        let new = crate::caps::Cap {
+            kind: ObjectType::Irq,
+            object: u64::from(irq),
+            rights: Rights::ALL,
+            badge: 0,
+        };
+        self.caps
+            .insert_child((me, control), (me, dst), new)
+            .map_err(|e| match e {
+                crate::caps::CapError::SlotInUse => ERR_SLOT_IN_USE,
+                _ => ERR_INVALID_ARG,
+            })
     }
 
     /// `SYS_SIGNAL`, `SYS_WAIT`, `SYS_POLL`, `SYS_IRQ_BIND`, `SYS_IRQ_ACK`.
@@ -367,7 +470,7 @@ mod tests {
     use crate::caps::Cap;
     use crate::sched::{
         HalAction, SCAUSE_ECALL_FROM_U, SCAUSE_SUPERVISOR_EXTERNAL, SCAUSE_SUPERVISOR_TIMER,
-        SYS_CAP_DELETE, SYS_CAP_REVOKE, SYS_UNTYPED_RETYPE,
+        SYS_CAP_DELETE, SYS_CAP_INFO, SYS_CAP_REVOKE, SYS_IRQ_GET, SYS_UNTYPED_RETYPE,
     };
     use crate::untyped::UntypedTable;
 
@@ -800,5 +903,266 @@ mod tests {
             signals > 1000 && taken > 100,
             "signals {signals}, taken {taken}"
         );
+    }
+
+    // ---- the root task's boot capabilities (task T4.8, ADR-0020) ----
+
+    /// A kernel whose boot table holds one block for each size in `bits`, in this order.
+    fn kernel_with_blocks(bits: &[u32]) -> KernelState {
+        let mut k = KernelState::new();
+        k.init(&[0x1000, 0x2000]);
+        let mut r = crate::regions::RegionSet::new();
+        for (i, &b) in bits.iter().enumerate() {
+            // Each region is one block, aligned to its size, and far from its neighbours.
+            let base = 0x8000_0000u64 + (i as u64) * 0x0100_0000;
+            r.insert(base, base + (1u64 << b)).unwrap();
+        }
+        let mut t = UntypedTable::new();
+        crate::untyped::carve(&r, &mut t);
+        assert_eq!(t.blocks().len(), bits.len(), "one block per region");
+        k.load_untyped(&t);
+        k
+    }
+
+    /// Size in bits of the untyped capability in `slot` of thread 0.
+    fn untyped_bits(k: &KernelState, slot: usize) -> Option<u8> {
+        let c = k.caps.lookup(0, slot).ok()?;
+        assert_eq!(c.kind, ObjectType::Untyped);
+        k.untyped.get(c.object as usize).map(|(_, b)| b)
+    }
+
+    #[test]
+    fn the_root_task_gets_the_eight_largest_blocks_largest_first() {
+        let mut k = kernel_with_blocks(&[14, 20, 12, 18, 16, 21, 13, 15, 17, 19]);
+        k.give_boot_caps(0);
+        let sizes: Vec<u8> = (BOOT_UNTYPED_FIRST..BOOT_UNTYPED_FIRST + BOOT_UNTYPED_MAX)
+            .map(|s| untyped_bits(&k, s).unwrap())
+            .collect();
+        assert_eq!(sizes, [21, 20, 19, 18, 17, 16, 15, 14]);
+        let c = k.caps.lookup(0, BOOT_IRQ_CONTROL).unwrap();
+        assert_eq!(c.kind, ObjectType::IrqControl);
+        assert_eq!(c.rights, Rights::ALL);
+        assert!(
+            k.caps.lookup(0, BOOT_FIRST_FREE).is_err(),
+            "the first free slot is free"
+        );
+        let x = k.threads[0].frame.x;
+        assert_eq!(
+            (x[10], x[11], x[12], x[13]),
+            (
+                BOOT_UNTYPED_MAX as u64,
+                BOOT_UNTYPED_FIRST as u64,
+                BOOT_IRQ_CONTROL as u64,
+                BOOT_FIRST_FREE as u64
+            )
+        );
+        assert!(k.invariant_holds());
+    }
+
+    #[test]
+    fn with_fewer_blocks_the_count_says_how_many_slots_are_filled() {
+        let mut k = kernel_with_blocks(&[13, 20, 15]);
+        k.give_boot_caps(0);
+        assert_eq!(k.threads[0].frame.x[10], 3);
+        let sizes: Vec<_> = (1..=3).map(|s| untyped_bits(&k, s).unwrap()).collect();
+        assert_eq!(sizes, [20, 15, 13]);
+        for s in 4..=BOOT_UNTYPED_MAX {
+            assert!(k.caps.lookup(0, s).is_err(), "slot {s} must be empty");
+        }
+        // The interrupt control is always in its own slot.
+        assert!(k.caps.lookup(0, BOOT_IRQ_CONTROL).is_ok());
+        assert!(k.invariant_holds());
+    }
+
+    #[test]
+    fn blocks_of_the_same_size_keep_their_table_order() {
+        let mut k = kernel_with_blocks(&[16, 16, 16, 18]);
+        k.give_boot_caps(0);
+        let objects: Vec<u64> = (1..=4)
+            .map(|s| k.caps.lookup(0, s).unwrap().object)
+            .collect();
+        assert_eq!(objects, [3, 0, 1, 2]);
+    }
+
+    #[test]
+    fn a_block_somebody_already_took_memory_from_is_not_given_away() {
+        let mut k = kernel_with_blocks(&[20, 18]);
+        k.untyped.alloc(0, 12).unwrap();
+        k.give_boot_caps(0);
+        assert_eq!(k.threads[0].frame.x[10], 1);
+        assert_eq!(untyped_bits(&k, 1), Some(18));
+    }
+
+    #[test]
+    fn without_any_memory_the_root_task_still_gets_the_interrupt_control() {
+        let mut k = kernel_with_blocks(&[]);
+        k.give_boot_caps(0);
+        assert_eq!(k.threads[0].frame.x[10], 0);
+        assert_eq!(
+            k.caps.lookup(0, BOOT_IRQ_CONTROL).unwrap().kind,
+            ObjectType::IrqControl
+        );
+        assert!(k.invariant_holds());
+    }
+
+    #[test]
+    fn cap_info_tells_the_size_of_untyped_memory() {
+        let mut k = kernel_with_blocks(&[20, 14]);
+        k.give_boot_caps(0);
+        call(&mut k, SYS_CAP_INFO, 1, 0);
+        assert_eq!(result(&k, 0), (ERR_OK, 1 | (15 << 8) | (20 << 16)));
+        call(&mut k, SYS_CAP_INFO, 2, 0);
+        assert_eq!(result(&k, 0), (ERR_OK, 1 | (15 << 8) | (14 << 16)));
+        call(&mut k, SYS_CAP_INFO, BOOT_IRQ_CONTROL as u64, 0);
+        assert_eq!(result(&k, 0), (ERR_OK, 7 | (15 << 8)), "no size bits");
+    }
+
+    #[test]
+    fn the_root_task_makes_an_endpoint_from_its_first_untyped_capability() {
+        let mut k = kernel_with_blocks(&[20]);
+        k.give_boot_caps(0);
+        let cur = k.current;
+        let f = &mut k.threads[cur].frame;
+        f.x[17] = SYS_UNTYPED_RETYPE;
+        f.x[10] = BOOT_UNTYPED_FIRST as u64;
+        f.x[11] = 4; // endpoint
+        f.x[12] = 4; // 2^4 bytes
+        f.x[13] = BOOT_FIRST_FREE as u64;
+        k.handle_trap(SCAUSE_ECALL_FROM_U, 0);
+        assert_eq!(result(&k, 0).0, ERR_OK);
+        assert_eq!(
+            k.caps.lookup(0, BOOT_FIRST_FREE).unwrap().kind,
+            ObjectType::Endpoint
+        );
+        assert!(k.invariant_holds());
+    }
+
+    /// Root task with boot capabilities; `SYS_IRQ_GET` with control slot, irq, destination.
+    fn irq_get_call(k: &mut KernelState, control: u64, irq: u64, dst: u64) -> u64 {
+        let cur = k.current;
+        let f = &mut k.threads[cur].frame;
+        f.x[17] = SYS_IRQ_GET;
+        f.x[10] = control;
+        f.x[11] = irq;
+        f.x[12] = dst;
+        k.handle_trap(SCAUSE_ECALL_FROM_U, 0);
+        assert!(k.invariant_holds(), "invariant broken by irq_get");
+        assert_eq!(result(k, cur).1, 0, "a1 is 0");
+        result(k, cur).0
+    }
+
+    fn root_kernel() -> KernelState {
+        let mut k = kernel_with_blocks(&[20]);
+        k.give_boot_caps(0);
+        k
+    }
+
+    #[test]
+    fn irq_get_makes_an_interrupt_capability_below_the_control() {
+        let mut k = root_kernel();
+        let c = BOOT_IRQ_CONTROL as u64;
+        assert_eq!(irq_get_call(&mut k, c, 5, 11), ERR_OK);
+        let irq = k.caps.lookup(0, 11).unwrap();
+        assert_eq!(
+            (irq.kind, irq.object, irq.rights, irq.badge),
+            (ObjectType::Irq, 5, Rights::ALL, 0)
+        );
+    }
+
+    #[test]
+    fn irq_get_refuses_what_it_should() {
+        let mut k = root_kernel();
+        let c = BOOT_IRQ_CONTROL as u64;
+        // Not an interrupt control (an untyped capability, the thread capability).
+        assert_eq!(irq_get_call(&mut k, 1, 5, 11), ERR_INVALID_ARG);
+        assert_eq!(irq_get_call(&mut k, 0, 5, 11), ERR_INVALID_ARG);
+        // Empty or out-of-range slots.
+        assert_eq!(irq_get_call(&mut k, 12, 5, 11), ERR_EMPTY_SLOT);
+        assert_eq!(irq_get_call(&mut k, CSLOTS as u64, 5, 11), ERR_INVALID_ARG);
+        assert_eq!(irq_get_call(&mut k, c, 5, CSLOTS as u64), ERR_INVALID_ARG);
+        // Interrupts that cannot be handed out: 0, the console's 10, and those above 31.
+        for irq in [0, 10, 32, 1 << 32, u64::MAX] {
+            assert_eq!(
+                irq_get_call(&mut k, c, irq, 11),
+                ERR_INVALID_ARG,
+                "irq {irq}"
+            );
+        }
+        // The destination is taken.
+        assert_eq!(irq_get_call(&mut k, c, 5, 1), ERR_SLOT_IN_USE);
+        // Nothing above changed anything.
+        assert_eq!(
+            k.caps.count(),
+            2 + 1 + 1,
+            "two threads, one untyped, the control"
+        );
+    }
+
+    #[test]
+    fn irq_get_needs_the_write_right_on_the_control() {
+        let mut k = root_kernel();
+        k.caps
+            .copy((0, BOOT_IRQ_CONTROL), (0, 11), Rights::READ)
+            .unwrap();
+        assert_eq!(irq_get_call(&mut k, 11, 5, 12), ERR_NO_RIGHT);
+        assert!(k.caps.lookup(0, 12).is_err());
+    }
+
+    #[test]
+    fn there_is_one_capability_per_interrupt_until_the_control_is_revoked() {
+        let mut k = root_kernel();
+        let c = BOOT_IRQ_CONTROL as u64;
+        assert_eq!(irq_get_call(&mut k, c, 5, 11), ERR_OK);
+        assert_eq!(
+            irq_get_call(&mut k, c, 5, 12),
+            ERR_INVALID_ARG,
+            "second one"
+        );
+        assert_eq!(irq_get_call(&mut k, c, 6, 12), ERR_OK, "another interrupt");
+        // Copies do not count as new capabilities, and deleting the original frees nothing
+        // while a copy lives.
+        k.caps.copy((0, 11), (0, 13), Rights::ALL).unwrap();
+        call(&mut k, SYS_CAP_DELETE, 11, 0);
+        assert_eq!(irq_get_call(&mut k, c, 5, 11), ERR_INVALID_ARG);
+        // Revoking the control removes every capability made from it.
+        call(&mut k, SYS_CAP_REVOKE, c, 0);
+        for s in [11, 12, 13] {
+            assert!(k.caps.lookup(0, s).is_err(), "slot {s}");
+        }
+        assert!(k.caps.lookup(0, BOOT_IRQ_CONTROL).is_ok());
+        assert_eq!(irq_get_call(&mut k, c, 5, 11), ERR_OK, "free again");
+    }
+
+    #[test]
+    fn an_interrupt_capability_from_irq_get_can_be_bound_and_fires() {
+        let mut k = root_kernel();
+        let id = k.notifications.create(0x8100_0000).unwrap();
+        k.caps
+            .insert_root(0, 14, notification_cap(id, Rights::ALL, 0b100))
+            .unwrap();
+        let c = BOOT_IRQ_CONTROL as u64;
+        assert_eq!(irq_get_call(&mut k, c, 7, 11), ERR_OK);
+        call(&mut k, SYS_IRQ_BIND, 11, 14);
+        assert_eq!(result(&k, 0).0, ERR_OK);
+        fire(&mut k, 7);
+        assert_eq!(k.notifications.word(id), 0b100);
+        assert!(k.irqs.is_masked(7), "masked until acknowledged");
+    }
+
+    #[test]
+    fn irq_get_leaves_every_other_register_alone() {
+        let mut k = root_kernel();
+        for (i, r) in k.threads[0].frame.x.iter_mut().enumerate() {
+            *r = 0x2222_0000 + i as u64;
+        }
+        let before = k.threads[0].frame;
+        irq_get_call(&mut k, 99, 5, 11);
+        let after = k.threads[0].frame;
+        for i in 0..32 {
+            if ![10, 11, 17].contains(&i) && i != 12 {
+                assert_eq!(after.x[i], before.x[i], "x{i}");
+            }
+        }
+        assert_eq!(after.sepc, before.sepc + 4);
     }
 }
