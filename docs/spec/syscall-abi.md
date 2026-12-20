@@ -35,6 +35,7 @@ against zero and the same shape serves every call (see [ADR-0007](../adr/0007-sy
 | 6 | `ERR_NO_RIGHT` | the capability lacks the right the call needs |
 | 7 | `ERR_NO_REPLY` | `SYS_REPLY` with no caller waiting for this thread |
 | 8 | `ERR_IPC_CANCELED` | the peer died, or the endpoint was destroyed, while this thread waited |
+| 9 | `ERR_NO_TRANSFER` | the message arrived but the capability sent with it did not (see [Endpoint IPC](ipc.md)) |
 
 New codes are appended; existing values never change.
 
@@ -63,7 +64,7 @@ Any number that is not assigned returns `ERR_NOSYS`; the calling thread keeps ru
 | 9 | `SYS_CAP_REVOKE` | `a0` slot | 0 | remove everything derived from the capability |
 | 10 | `SYS_CAP_INFO` | `a0` slot | kind \| rights << 8 | inspect a capability |
 | 11 | `SYS_UNTYPED_RETYPE` | `a0` untyped slot, `a1` kind, `a2` size bits, `a3` empty slot | 0 | make a frame, an endpoint or smaller untyped memory |
-| 12 | `SYS_SEND` | `a0` endpoint slot, `a1` label, `a2` to `a5` words | 0 | send a message, wait for a receiver |
+| 12 | `SYS_SEND` | `a0` endpoint slot, `a1` label, `a2` to `a5` words, `a6` capability slot or all ones | 0 | send a message, wait for a receiver |
 | 13 | `SYS_RECV` | `a0` endpoint slot | label, words, badge in `a1` to `a6` | wait for a message |
 | 14 | `SYS_CALL` | like `SYS_SEND` | the reply, as for `SYS_RECV` | send and wait for the answer |
 | 15 | `SYS_REPLY` | `a1` label, `a2` to `a5` words | 0 | answer the caller being served |

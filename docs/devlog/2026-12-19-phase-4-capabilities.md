@@ -36,6 +36,11 @@ it is taken back.
 * The random walk deadlocks when every thread waits; the test cancels one waiter then. Mutation checks on rights, the
   reply links, the reply cleanup and the result registers were all caught by the tests.
 
-**Not done yet:** T4.5 to T4.8 (capability transfer, notifications, fault forwarding, root task), mapping frames, retyping to threads.
+* T4.5 (2026-12-20): ADR-0017 (proposed). A message may carry one capability: the sender names a slot in `a6`, the
+  receiver names an empty slot in `a6`; the kernel copies it as a child of the sender's capability. It needs `GRANT` on the
+  endpoint capability. If the copy fails the message still arrives with `ERR_NO_TRANSFER`. Replies carry none. The larger
+  transfer buffer is moved to the frame-mapping work.
+
+**Not done yet:** T4.6 to T4.8 (notifications, fault forwarding, root task), mapping frames, retyping to threads.
 The capability, retype and IPC system calls have no end-to-end test on the real image; the host tests cover them, and the production
 user programs do not call them yet.

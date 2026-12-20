@@ -87,5 +87,5 @@ A failed call changes nothing.
 
 ## Not specified yet
 
-* How capabilities travel in messages (T4.5). What an `Endpoint` capability allows is in [Endpoint IPC](ipc.md).
+* What an `Endpoint` capability allows, and how a capability travels in a message (one copy, needs `GRANT`; ADR-0017), is in [Endpoint IPC](ipc.md).
 * Creating threads and notifications from untyped memory (T4.6), and mapping frames (a later task).

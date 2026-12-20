@@ -37,6 +37,7 @@ nav = [
     "adr/0014-capability-model.md",
     "adr/0015-retyping-untyped-memory.md",
     "adr/0016-ipc-priority-handling.md",
+    "adr/0017-capability-transfer-over-ipc.md",
   ] },
   { "Specification" = [
     "spec/index.md",
