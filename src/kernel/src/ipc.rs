@@ -18,8 +18,8 @@
 use crate::caps::{ObjectType, Rights, CSLOTS};
 use crate::sched::{
     BlockReason, Event, KernelState, ThreadState, ERR_EMPTY_SLOT, ERR_INVALID_ARG,
-    ERR_IPC_CANCELED, ERR_NO_REPLY, ERR_NO_RIGHT, ERR_OK, MAX_THREADS, SYS_CALL, SYS_RECV,
-    SYS_REPLY, SYS_REPLY_RECV, SYS_SEND,
+    ERR_IPC_CANCELED, ERR_NO_REPLY, ERR_NO_RIGHT, ERR_NO_TRANSFER, ERR_OK, MAX_THREADS, SYS_CALL,
+    SYS_RECV, SYS_REPLY, SYS_REPLY_RECV, SYS_SEND,
 };
 
 /// Endpoints that can exist at once.
@@ -90,6 +90,9 @@ const LABEL: usize = 11;
 const WORDS: core::ops::Range<usize> = 12..16;
 const BADGE: usize = 16;
 
+/// In `a6`, "no capability" (sending) or "no slot to put one in" (receiving).
+pub const NO_SLOT: u64 = u64::MAX;
+
 impl KernelState {
     /// Run one of the IPC system calls for the current thread. Returns the event (always none)
     /// and whether the thread gave up the CPU by blocking.
@@ -99,11 +102,14 @@ impl KernelState {
         let (mut error, mut blocked) = (ERR_OK, false);
         match number {
             SYS_SEND | SYS_CALL => match self.endpoint_of(me, slot, Rights::WRITE) {
-                Ok((ep, badge)) => blocked = self.send(me, ep, badge, number == SYS_CALL),
+                Ok((ep, badge, rights)) => match self.check_grant(me, rights) {
+                    Ok(()) => blocked = self.send(me, ep, badge, number == SYS_CALL),
+                    Err(e) => error = e,
+                },
                 Err(e) => error = e,
             },
             SYS_RECV => match self.endpoint_of(me, slot, Rights::READ) {
-                Ok((ep, _)) => blocked = self.receive(me, ep),
+                Ok((ep, _, _)) => blocked = self.receive(me, ep),
                 Err(e) => error = e,
             },
             SYS_REPLY => {
@@ -116,7 +122,7 @@ impl KernelState {
             SYS_REPLY_RECV => match self.endpoint_of(me, slot, Rights::READ) {
                 // Both checks come first, so that a refusal changes nothing.
                 Ok(_) if self.threads[me].reply_to.is_none() => error = ERR_NO_REPLY,
-                Ok((ep, _)) => {
+                Ok((ep, _, _)) => {
                     self.reply(me);
                     blocked = self.receive(me, ep);
                 }
@@ -142,7 +148,7 @@ impl KernelState {
 
     /// The endpoint and badge that the capability in `slot` of thread `me` stands for, if it is
     /// an endpoint capability with the right `need`.
-    fn endpoint_of(&self, me: usize, slot: u64, need: Rights) -> Result<(usize, u64), u64> {
+    fn endpoint_of(&self, me: usize, slot: u64, need: Rights) -> Result<(usize, u64, Rights), u64> {
         let slot = usize::try_from(slot)
             .ok()
             .filter(|&s| s < CSLOTS)
@@ -158,7 +164,26 @@ impl KernelState {
             .ok()
             .filter(|&e| self.endpoints.is_used(e))
             .ok_or(ERR_INVALID_ARG)?;
-        Ok((ep, cap.badge))
+        Ok((ep, cap.badge, cap.rights))
+    }
+
+    /// A sender that names a capability in `a6` needs the `GRANT` right on the endpoint capability,
+    /// and must hold something in that slot. Checked before anything happens, so that a refusal
+    /// changes nothing.
+    fn check_grant(&self, me: usize, rights: Rights) -> Result<(), u64> {
+        let slot = self.threads[me].frame.x[BADGE];
+        if slot == NO_SLOT {
+            return Ok(());
+        }
+        let slot = usize::try_from(slot)
+            .ok()
+            .filter(|&s| s < CSLOTS)
+            .ok_or(ERR_INVALID_ARG)?;
+        self.caps.lookup(me, slot).map_err(|_| ERR_EMPTY_SLOT)?;
+        if Rights::GRANT.and(rights) != Rights::GRANT {
+            return Err(ERR_NO_RIGHT);
+        }
+        Ok(())
     }
 
     fn next_arrival(&mut self) -> u64 {
@@ -177,13 +202,33 @@ impl KernelState {
     }
 
     /// Copy the message in `from`'s registers to `to`'s, with `badge`, and mark `to` as having
-    /// succeeded. Does not wake it.
-    fn transfer(&mut self, from: usize, to: usize, badge: u64) {
+    /// succeeded. Does not wake it. With `with_cap`, the capability that `from` names in `a6`
+    /// is copied into the empty slot that `to` names in `a6`; if that cannot be done the message
+    /// still arrives, with `ERR_NO_TRANSFER`.
+    fn transfer(&mut self, from: usize, to: usize, badge: u64, with_cap: bool) {
         let mut regs = [0u64; 5];
         regs[0] = self.threads[from].frame.x[LABEL];
         regs[1..].copy_from_slice(&self.threads[from].frame.x[WORDS]);
+        let mut result = ERR_OK;
+        if with_cap {
+            let (src, dst) = (
+                self.threads[from].frame.x[BADGE],
+                self.threads[to].frame.x[BADGE],
+            );
+            if src != NO_SLOT {
+                let copied = match (usize::try_from(src), usize::try_from(dst)) {
+                    (Ok(s), Ok(d)) if s < CSLOTS && d < CSLOTS => {
+                        self.caps.copy((from, s), (to, d), Rights::ALL).is_ok()
+                    }
+                    _ => false,
+                };
+                if !copied {
+                    result = ERR_NO_TRANSFER;
+                }
+            }
+        }
         let t = &mut self.threads[to];
-        t.frame.x[10] = ERR_OK;
+        t.frame.x[10] = result;
         t.frame.x[LABEL] = regs[0];
         t.frame.x[WORDS].copy_from_slice(&regs[1..]);
         t.frame.x[BADGE] = badge;
@@ -219,7 +264,7 @@ impl KernelState {
         let e = ep as u8;
         match self.longest_waiting(|b| b == BlockReason::Recv(e)) {
             Some(r) => {
-                self.transfer(me, r, badge);
+                self.transfer(me, r, badge, true);
                 self.abandon_reply(r);
                 self.wake(r);
                 if call {
@@ -255,7 +300,7 @@ impl KernelState {
         match sender {
             Some(s) => {
                 let badge = self.threads[s].ipc_badge;
-                self.transfer(s, me, badge);
+                self.transfer(s, me, badge, true);
                 if self.threads[s].block == BlockReason::Call(e) {
                     self.threads[s].block = BlockReason::Reply(me as u8);
                     self.threads[me].reply_to = Some(s as u8);
@@ -283,7 +328,7 @@ impl KernelState {
         if self.threads[c].state == ThreadState::Blocked
             && self.threads[c].block == BlockReason::Reply(me as u8)
         {
-            self.transfer(me, c, 0);
+            self.transfer(me, c, 0, false);
             self.wake(c);
         }
     }
@@ -416,8 +461,21 @@ mod tests {
         label: u64,
         words: [u64; 4],
     ) -> (HalAction, Event) {
+        call_cap(k, n, slot, label, words, NO_SLOT)
+    }
+
+    /// Like `call`, with `a6` set (a capability to send, or a slot to receive one in).
+    fn call_cap(
+        k: &mut KernelState,
+        n: u64,
+        slot: u64,
+        label: u64,
+        words: [u64; 4],
+        a6: u64,
+    ) -> (HalAction, Event) {
         let cur = k.current;
         let f = &mut k.threads[cur].frame;
+        f.x[16] = a6;
         f.x[17] = n;
         f.x[10] = slot;
         f.x[11] = label;
@@ -750,7 +808,8 @@ mod tests {
         for (i, r) in k.threads[me].frame.x.iter_mut().enumerate() {
             *r = 0x4444_0000 + i as u64;
         }
-        let before = k.threads[me].frame;
+        let mut before = k.threads[me].frame;
+        before.x[16] = NO_SLOT; // the test helper sets a6 to "no capability"
         call(&mut k, SYS_SEND, 1, 0, [0; 4]); // blocks (no receiver)
         let after = k.threads[me].frame;
         for i in 1..32 {
@@ -868,5 +927,111 @@ mod tests {
         bad.threads[1].state = ThreadState::Blocked;
         bad.threads[1].block = BlockReason::Send(9);
         assert!(!bad.invariant_holds());
+    }
+
+    /// Thread 0 (priority 9) waits at the endpoint; thread 1 holds the endpoint with `rights`
+    /// in slot 2 and the frame-less Thread capability of slot 0, and sends from there.
+    fn with_receiver() -> KernelState {
+        let mut k = kernel_with_endpoint(2);
+        k.set_priority(0, 9);
+        k.begin();
+        k
+    }
+
+    #[test]
+    fn a_capability_travels_with_a_message_and_lands_in_the_named_slot() {
+        let mut k = with_receiver();
+        call_cap(&mut k, SYS_RECV, 1, 0, [0; 4], 5); // receiver: put a capability in slot 5
+                                                     // Thread 1 sends its own thread capability (slot 0).
+        call_cap(&mut k, SYS_SEND, 1, 3, [0; 4], 0);
+        assert_eq!(regs(&k, 0)[0], ERR_OK);
+        let got = k.caps.lookup(0, 5).unwrap();
+        assert_eq!((got.kind, got.object), (ObjectType::Thread, 1));
+        // The copy is a child of the sender's capability: revoking it takes it back.
+        call(&mut k, SYS_RECV, 1, 0, [0; 4]); // the receiver waits again, thread 1 runs
+        assert_eq!(running(&k), Some(1));
+        call(&mut k, SYS_CAP_REVOKE, 0, 0, [0; 4]);
+        assert_eq!(k.caps.lookup(0, 5), Err(crate::caps::CapError::EmptySlot));
+    }
+
+    #[test]
+    fn a_blocked_sender_hands_over_its_capability_when_the_receiver_comes() {
+        let mut k = kernel_with_endpoint(2);
+        k.set_priority(1, 5);
+        k.begin();
+        assert_eq!(running(&k), Some(1));
+        call_cap(&mut k, SYS_SEND, 1, 4, [0; 4], 0); // blocks: nobody receives yet
+        assert_eq!(k.threads[1].block, BlockReason::Send(0));
+        call_cap(&mut k, SYS_RECV, 1, 0, [0; 4], 6);
+        assert_eq!(regs(&k, 0)[..2], [ERR_OK, 4]);
+        assert_eq!(k.caps.lookup(0, 6).unwrap().object, 1);
+    }
+
+    #[test]
+    fn a_receiver_without_a_slot_gets_the_message_but_not_the_capability() {
+        let mut k = with_receiver();
+        call(&mut k, SYS_RECV, 1, 0, [0; 4]);
+        call_cap(&mut k, SYS_SEND, 1, 9, [0; 4], 0);
+        assert_eq!(
+            regs(&k, 0)[..2],
+            [ERR_NO_TRANSFER, 9],
+            "the message arrived"
+        );
+        // Nor into a slot that is taken or out of range.
+        call_cap(&mut k, SYS_RECV, 1, 0, [0; 4], 1);
+        call_cap(&mut k, SYS_SEND, 1, 9, [0; 4], 0);
+        assert_eq!(regs(&k, 0)[0], ERR_NO_TRANSFER);
+        call_cap(&mut k, SYS_RECV, 1, 0, [0; 4], 99);
+        call_cap(&mut k, SYS_SEND, 1, 9, [0; 4], 0);
+        assert_eq!(regs(&k, 0)[0], ERR_NO_TRANSFER);
+        assert_eq!(
+            k.caps.lookup(0, 1).unwrap().kind,
+            ObjectType::Endpoint,
+            "slot 1 untouched"
+        );
+    }
+
+    #[test]
+    fn sending_a_capability_needs_grant_and_a_capability_to_send() {
+        let mut k = with_receiver();
+        call(&mut k, SYS_YIELD, 0, 0, [0; 4]);
+        let sender = running(&k).unwrap();
+        k.caps
+            .copy((sender, 1), (sender, 2), Rights::WRITE)
+            .unwrap(); // no GRANT
+        call_cap(&mut k, SYS_SEND, 2, 0, [0; 4], 0);
+        assert_eq!(regs(&k, sender)[..2], [ERR_NO_RIGHT, 0]);
+        // With GRANT: an empty slot, an out-of-range slot.
+        call_cap(&mut k, SYS_SEND, 1, 0, [0; 4], 9);
+        assert_eq!(regs(&k, sender)[..2], [ERR_EMPTY_SLOT, 0]);
+        call_cap(&mut k, SYS_SEND, 1, 0, [0; 4], CSLOTS as u64);
+        assert_eq!(regs(&k, sender)[..2], [ERR_INVALID_ARG, 0]);
+        // Nobody blocked, nothing was queued.
+        assert_eq!(k.threads[sender].block, BlockReason::None);
+    }
+
+    #[test]
+    fn a_reply_carries_no_capability() {
+        let mut k = with_receiver();
+        call(&mut k, SYS_RECV, 1, 0, [0; 4]);
+        call_cap(&mut k, SYS_CALL, 1, 1, [0; 4], 0); // thread 1 calls and sends a capability
+                                                     // The server had no slot: ERR_NO_TRANSFER. It replies with a6 naming a capability.
+        assert_eq!(regs(&k, 0)[0], ERR_NO_TRANSFER);
+        call_cap(&mut k, SYS_REPLY, 0, 2, [0; 4], 0);
+        assert_eq!(regs(&k, 1)[..2], [ERR_OK, 2]);
+        assert_eq!(k.caps.lookup(1, 3), Err(crate::caps::CapError::EmptySlot));
+    }
+
+    #[test]
+    fn a_transferred_endpoint_capability_keeps_the_endpoint_alive() {
+        let mut k = with_receiver();
+        call_cap(&mut k, SYS_RECV, 1, 0, [0; 4], 7);
+        call_cap(&mut k, SYS_SEND, 1, 0, [0; 4], 1); // thread 1 sends its endpoint capability
+        assert_eq!(regs(&k, 0)[0], ERR_OK);
+        let got = k.caps.lookup(0, 7).unwrap();
+        assert_eq!((got.kind, got.rights), (ObjectType::Endpoint, Rights::ALL));
+        // Thread 1 drops its own capability: the endpoint stays, the receiver holds one.
+        call(&mut k, SYS_CAP_DELETE, 1, 0, [0; 4]);
+        assert_eq!(k.endpoints.count(), 1);
     }
 }

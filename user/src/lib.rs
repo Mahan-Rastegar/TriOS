@@ -31,6 +31,9 @@ pub const ERR_NO_MEMORY: usize = 5;
 pub const ERR_NO_RIGHT: usize = 6;
 pub const ERR_NO_REPLY: usize = 7;
 pub const ERR_IPC_CANCELED: usize = 8;
+pub const ERR_NO_TRANSFER: usize = 9;
+/// In `a6`: no capability to send, or no slot to receive one in.
+pub const NO_SLOT: usize = usize::MAX;
 
 /// One system call: `a7` = number, `a0` = argument; returns `(error, value)` from `a0`, `a1`.
 #[inline(always)]
@@ -113,7 +116,7 @@ pub struct Received {
 
 /// The IPC calls are the one place where the kernel changes more than a0 and a1: a receive
 /// returns the whole message in a0 to a6.
-fn ipc(number: usize, slot: usize, m: Message) -> Received {
+fn ipc(number: usize, slot: usize, m: Message, a6: usize) -> Received {
     let (err, label, w0, w1, w2, w3, badge);
     // SAFETY: `ecall` traps into the kernel, which preserves every register except a0 to a6.
     unsafe {
@@ -126,7 +129,7 @@ fn ipc(number: usize, slot: usize, m: Message) -> Received {
             inlateout("a3") m.words[1] => w1,
             inlateout("a4") m.words[2] => w2,
             inlateout("a5") m.words[3] => w3,
-            lateout("a6") badge,
+            inlateout("a6") a6 => badge,
             options(nostack),
         );
     }
@@ -135,27 +138,48 @@ fn ipc(number: usize, slot: usize, m: Message) -> Received {
 
 /// Send `m` through the endpoint capability in `ep` and wait until a receiver has taken it.
 pub fn send(ep: usize, m: Message) -> usize {
-    ipc(SYS_SEND, ep, m).error
+    ipc(SYS_SEND, ep, m, NO_SLOT).error
 }
 
 /// Wait for a message at the endpoint capability in `ep`.
 pub fn recv(ep: usize) -> Received {
-    ipc(SYS_RECV, ep, Message::default())
+    ipc(SYS_RECV, ep, Message::default(), NO_SLOT)
 }
 
 /// Send `m` and wait for the answer.
 pub fn call(ep: usize, m: Message) -> Received {
-    ipc(SYS_CALL, ep, m)
+    ipc(SYS_CALL, ep, m, NO_SLOT)
 }
 
 /// Answer the caller this thread is serving.
 pub fn reply(m: Message) -> usize {
-    ipc(SYS_REPLY, 0, m).error
+    ipc(SYS_REPLY, 0, m, NO_SLOT).error
 }
 
 /// Answer the caller, then wait for the next message at `ep`.
 pub fn reply_recv(ep: usize, m: Message) -> Received {
-    ipc(SYS_REPLY_RECV, ep, m)
+    ipc(SYS_REPLY_RECV, ep, m, NO_SLOT)
+}
+
+/// `send`, and hand over a copy of the capability in `cap` (needs the `GRANT` right on `ep`).
+pub fn send_cap(ep: usize, m: Message, cap: usize) -> usize {
+    ipc(SYS_SEND, ep, m, cap).error
+}
+
+/// `call`, and hand over a copy of the capability in `cap` (needs the `GRANT` right on `ep`).
+pub fn call_cap(ep: usize, m: Message, cap: usize) -> Received {
+    ipc(SYS_CALL, ep, m, cap)
+}
+
+/// `recv`; a capability that comes with the message is put in the empty slot `dst`.
+/// `error` is `ERR_NO_TRANSFER` if the message came but the capability did not.
+pub fn recv_cap(ep: usize, dst: usize) -> Received {
+    ipc(SYS_RECV, ep, Message::default(), dst)
+}
+
+/// `reply_recv`; a capability that comes with the next message is put in the empty slot `dst`.
+pub fn reply_recv_cap(ep: usize, m: Message, dst: usize) -> Received {
+    ipc(SYS_REPLY_RECV, ep, m, dst)
 }
 
 /// Object type (low 8 bits) and rights (next 8 bits) of the capability in `slot`, or the error code.

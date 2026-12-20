@@ -180,6 +180,9 @@ pub const ERR_NO_MEMORY: u64 = 5;
 pub const ERR_NO_RIGHT: u64 = 6;
 pub const ERR_NO_REPLY: u64 = 7;
 pub const ERR_IPC_CANCELED: u64 = 8;
+/// A message was delivered, but the capability that came with it was not (no usable slot in `a6`
+/// on the receiving side, or the sender no longer held the capability).
+pub const ERR_NO_TRANSFER: u64 = 9;
 
 /// Life cycle of a thread slot.
 ///
@@ -1930,6 +1933,7 @@ mod tests {
         assert_eq!(defined("ERR_NO_RIGHT"), ERR_NO_RIGHT);
         assert_eq!(defined("ERR_NO_REPLY"), ERR_NO_REPLY);
         assert_eq!(defined("ERR_IPC_CANCELED"), ERR_IPC_CANCELED);
+        assert_eq!(defined("ERR_NO_TRANSFER"), ERR_NO_TRANSFER);
         assert_eq!(defined("SYS_SEND"), SYS_SEND);
         assert_eq!(defined("SYS_RECV"), SYS_RECV);
         assert_eq!(defined("SYS_CALL"), SYS_CALL);
