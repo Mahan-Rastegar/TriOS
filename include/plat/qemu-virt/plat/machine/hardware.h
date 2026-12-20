@@ -2,6 +2,7 @@
 #ifndef PLAT_QEMU_VIRT_MACHINE_HARDWARE_H
 #define PLAT_QEMU_VIRT_MACHINE_HARDWARE_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #define UART0_BASE          0x10000000ULL
@@ -58,5 +59,7 @@ void plat_uart_rx_irq_enable(void);
 void plat_plic_init(uint64_t hartid);
 uint32_t plat_plic_claim(void);
 void plat_plic_complete(uint32_t irq_id);
+/* Enable or disable interrupt irq_id (1 to 31) for the kernel's hart. The UART stays enabled. */
+void plat_plic_set_enabled(uint32_t irq_id, bool enabled);
 
 #endif

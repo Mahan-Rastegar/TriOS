@@ -193,7 +193,7 @@ impl KernelState {
 
     /// The thread that has waited longest for something at `ep`, among those whose block reason
     /// satisfies `wanted`.
-    fn longest_waiting(&self, wanted: impl Fn(BlockReason) -> bool) -> Option<usize> {
+    pub(crate) fn longest_waiting(&self, wanted: impl Fn(BlockReason) -> bool) -> Option<usize> {
         (0..MAX_THREADS)
             .filter(|&i| {
                 self.threads[i].state == ThreadState::Blocked && wanted(self.threads[i].block)
@@ -235,7 +235,7 @@ impl KernelState {
     }
 
     /// Make a blocked thread runnable.
-    fn wake(&mut self, i: usize) {
+    pub(crate) fn wake(&mut self, i: usize) {
         self.threads[i].state = ThreadState::Runnable;
         self.threads[i].block = BlockReason::None;
         self.enqueue_tail(i);
@@ -251,7 +251,7 @@ impl KernelState {
         self.wake(i);
     }
 
-    fn block(&mut self, me: usize, reason: BlockReason) {
+    pub(crate) fn block(&mut self, me: usize, reason: BlockReason) {
         let seq = self.next_arrival();
         let t = &mut self.threads[me];
         t.state = ThreadState::Blocked;
@@ -417,6 +417,7 @@ impl KernelState {
                 }
             }
         }
+        self.collect_notifications();
     }
 }
 

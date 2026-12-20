@@ -18,6 +18,7 @@ pub mod frames;
 pub mod ipc;
 pub mod layout;
 pub mod meminit;
+pub mod notify;
 pub mod regions;
 pub mod sched;
 pub mod sv39;

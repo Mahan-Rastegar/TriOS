@@ -22,6 +22,11 @@ pub const SYS_RECV: usize = 13;
 pub const SYS_CALL: usize = 14;
 pub const SYS_REPLY: usize = 15;
 pub const SYS_REPLY_RECV: usize = 16;
+pub const SYS_SIGNAL: usize = 17;
+pub const SYS_WAIT: usize = 18;
+pub const SYS_POLL: usize = 19;
+pub const SYS_IRQ_BIND: usize = 20;
+pub const SYS_IRQ_ACK: usize = 21;
 
 pub const ERR_OK: usize = 0;
 pub const ERR_INVALID_ARG: usize = 2;
@@ -180,6 +185,37 @@ pub fn recv_cap(ep: usize, dst: usize) -> Received {
 /// `reply_recv`; a capability that comes with the next message is put in the empty slot `dst`.
 pub fn reply_recv_cap(ep: usize, m: Message, dst: usize) -> Received {
     ipc(SYS_REPLY_RECV, ep, m, dst)
+}
+
+/// Set the badge bits of the notification capability in `slot` (bit 0 if it has no badge).
+pub fn signal(slot: usize) -> usize {
+    syscall(SYS_SIGNAL, slot).0
+}
+
+/// Wait until a bit is set in the notification in `slot`; returns the bits (and clears them).
+pub fn wait(slot: usize) -> Result<usize, usize> {
+    match syscall(SYS_WAIT, slot) {
+        (0, v) => Ok(v),
+        (e, _) => Err(e),
+    }
+}
+
+/// Take the bits of the notification in `slot` without waiting (0 if none).
+pub fn poll(slot: usize) -> Result<usize, usize> {
+    match syscall(SYS_POLL, slot) {
+        (0, v) => Ok(v),
+        (e, _) => Err(e),
+    }
+}
+
+/// Bind the interrupt capability in `irq` to the notification capability in `notification`.
+pub fn irq_bind(irq: usize, notification: usize) -> usize {
+    syscall4(SYS_IRQ_BIND, [irq, notification, 0, 0]).0
+}
+
+/// Acknowledge the interrupt capability in `irq`: it may fire again.
+pub fn irq_ack(irq: usize) -> usize {
+    syscall(SYS_IRQ_ACK, irq).0
 }
 
 /// Object type (low 8 bits) and rights (next 8 bits) of the capability in `slot`, or the error code.

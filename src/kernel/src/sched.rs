@@ -8,6 +8,7 @@
 
 use crate::caps::{frame_base, frame_object, Cap, CapError, CapSpace, ObjectType, Rights, CSLOTS};
 use crate::ipc::{EndpointTable, ENDPOINT_BITS};
+use crate::notify::{IrqTable, NotificationTable, NOTIFICATION_BITS};
 use crate::untyped::{RetypeError, UntypedObjects, UntypedTable};
 
 #[repr(C, align(16))]
@@ -43,6 +44,10 @@ pub struct HalAction {
     pub next_thread_idx: u32,
     pub flush_tlb: u8,
     pub ack_external_irq: u8,
+    /// Bit `n` set: enable interrupt `n` in the PLIC (a bound interrupt was bound or acknowledged).
+    pub irq_enable_mask: u32,
+    /// Bit `n` set: disable interrupt `n` in the PLIC (it fired and waits for its acknowledgement).
+    pub irq_disable_mask: u32,
 }
 
 /// Something worth telling the outside world about. The core returns it as data;
@@ -109,12 +114,12 @@ pub const NO_THREAD: u32 = u32::MAX;
 
 const SCAUSE_INTERRUPT_BIT: u64 = 1 << 63;
 pub(crate) const SCAUSE_SUPERVISOR_TIMER: u64 = SCAUSE_INTERRUPT_BIT | 5;
-const SCAUSE_SUPERVISOR_EXTERNAL: u64 = SCAUSE_INTERRUPT_BIT | 9;
+pub(crate) const SCAUSE_SUPERVISOR_EXTERNAL: u64 = SCAUSE_INTERRUPT_BIT | 9;
 pub(crate) const SCAUSE_ECALL_FROM_U: u64 = 8;
 
 /// PLIC source number of the UART on QEMU `virt` (platform knowledge; it moves
 /// to the console driver once drivers live in user space).
-const UART_IRQ: u32 = 10;
+pub(crate) const UART_IRQ: u32 = 10;
 
 const UMODE_INITIAL_SSTATUS: u64 = 1 << 5;
 
@@ -168,6 +173,11 @@ pub const SYS_RECV: u64 = 13;
 pub const SYS_CALL: u64 = 14;
 pub const SYS_REPLY: u64 = 15;
 pub const SYS_REPLY_RECV: u64 = 16;
+pub const SYS_SIGNAL: u64 = 17;
+pub const SYS_WAIT: u64 = 18;
+pub const SYS_POLL: u64 = 19;
+pub const SYS_IRQ_BIND: u64 = 20;
+pub const SYS_IRQ_ACK: u64 = 21;
 /// Only exists when built with the `ktest` feature; otherwise it is `ERR_NOSYS`.
 pub const SYS_KTEST_DONE: u64 = 63;
 
@@ -220,6 +230,8 @@ pub enum BlockReason {
     Call(u8),
     /// `SYS_RECV` at endpoint `n`, waiting for a sender.
     Recv(u8),
+    /// `SYS_WAIT` at notification `n`, while it has no bits set.
+    Wait(u8),
     /// A call that has been received by thread `n`, waiting for its reply.
     Reply(u8),
 }
@@ -294,6 +306,7 @@ fn cap_call(
     caps: &mut CapSpace,
     untyped: &mut UntypedObjects,
     endpoints: &EndpointTable,
+    notifications: &NotificationTable,
     me: usize,
     number: u64,
     a: [u64; 4],
@@ -312,7 +325,7 @@ fn cap_call(
             // object's memory is free to be handed out again.
             if let (Ok(c), Ok(_)) = (held, r) {
                 if c.kind == ObjectType::Untyped
-                    && !has_live_children(caps, untyped, endpoints, c.object)
+                    && !has_live_children(caps, untyped, endpoints, notifications, c.object)
                 {
                     if let Ok(idx) = usize::try_from(c.object) {
                         untyped.reset(idx);
@@ -354,6 +367,7 @@ fn has_live_children(
     caps: &CapSpace,
     untyped: &UntypedObjects,
     endpoints: &EndpointTable,
+    notifications: &NotificationTable,
     idx: u64,
 ) -> bool {
     let Some((lo, bits)) = usize::try_from(idx).ok().and_then(|i| untyped.get(i)) else {
@@ -365,6 +379,10 @@ fn has_live_children(
         ObjectType::Endpoint => usize::try_from(c.object)
             .ok()
             .and_then(|i| endpoints.base(i))
+            .is_some_and(|b| (lo..hi).contains(&b)),
+        ObjectType::Notification => usize::try_from(c.object)
+            .ok()
+            .and_then(|i| notifications.base(i))
             .is_some_and(|b| (lo..hi).contains(&b)),
         ObjectType::Untyped => {
             c.object != idx
@@ -385,6 +403,7 @@ fn retype_call(
     caps: &mut CapSpace,
     untyped: &mut UntypedObjects,
     endpoints: &mut EndpointTable,
+    notifications: &mut NotificationTable,
     me: usize,
     a: [u64; 4],
 ) -> (u64, u64, Option<(u64, u64)>) {
@@ -467,6 +486,29 @@ fn retype_call(
                 Err(e) => return (fail(e), 0, None),
             }
         }
+        5 => {
+            if bits != NOTIFICATION_BITS {
+                return BAD;
+            }
+            if !notifications.has_free() {
+                return (ERR_NO_MEMORY, 0, None);
+            }
+            match untyped.alloc_object(idx, bits) {
+                Ok(base) => {
+                    let n = notifications.create(base).unwrap_or(0);
+                    (
+                        Cap {
+                            kind: ObjectType::Notification,
+                            object: n as u64,
+                            rights: Rights::ALL,
+                            badge: 0,
+                        },
+                        None,
+                    )
+                }
+                Err(e) => return (fail(e), 0, None),
+            }
+        }
         _ => return BAD,
     };
     // The destination was checked to be empty and the source to be an untyped capability, so
@@ -512,6 +554,12 @@ pub struct KernelState {
     pub untyped: UntypedObjects,
     /// The endpoints (ADR-0016) and the counter that orders arrivals at them.
     pub endpoints: EndpointTable,
+    /// The notifications and the interrupts bound to them (ADR-0018).
+    pub notifications: NotificationTable,
+    pub irqs: IrqTable,
+    /// Interrupts to enable and to disable in the PLIC, handed to the HAL by the next trap return.
+    pub(crate) irq_enable_mask: u32,
+    pub(crate) irq_disable_mask: u32,
     pub ipc_clock: u64,
     /// The static domain schedule (ADR-0012): `windows[..window_count]` repeated forever. With
     /// one window (the default, domain 0) there is no partitioning and nothing changes.
@@ -534,6 +582,10 @@ impl KernelState {
             caps: CapSpace::new(),
             untyped: UntypedObjects::new(),
             endpoints: EndpointTable::new(),
+            notifications: NotificationTable::new(),
+            irqs: IrqTable::new(),
+            irq_enable_mask: 0,
+            irq_disable_mask: 0,
             ipc_clock: 0,
             windows: [DomainWindow {
                 domain: 0,
@@ -842,6 +894,7 @@ impl KernelState {
     /// 3. Strict priority: no `Runnable` thread of the current domain has a higher priority than
     ///    the `Running` one.
     /// 5. IPC bookkeeping is consistent (`ipc_invariant_holds`).
+    /// 6. Notification waiters and interrupt bindings are consistent (`notify_invariant_holds`).
     /// 4. Domains: only a thread of the domain that owns the CPU runs, and work conservation
     ///    holds inside that domain (a domain with nothing to run idles for its window).
     pub fn invariant_holds(&self) -> bool {
@@ -865,6 +918,7 @@ impl KernelState {
             // 5. IPC: a thread waits for a reply from `s` exactly when `s` is to give one to it,
             //    and a thread waits at an endpoint only if the endpoint exists.
             && self.ipc_invariant_holds()
+            && self.notify_invariant_holds()
     }
 
     /// Execute the system call that the current thread just made.
@@ -882,6 +936,9 @@ impl KernelState {
         let arg0 = thread.frame.x[10];
         if (SYS_SEND..=SYS_REPLY_RECV).contains(&number) {
             return self.ipc_syscall(number);
+        }
+        if (SYS_SIGNAL..=SYS_IRQ_ACK).contains(&number) {
+            return self.notify_syscall(number);
         }
 
         let mut event = Event::None;
@@ -924,6 +981,7 @@ impl KernelState {
                     &mut self.caps,
                     &mut self.untyped,
                     &self.endpoints,
+                    &self.notifications,
                     me,
                     number,
                     [x[10], x[11], x[12], x[13]],
@@ -936,6 +994,7 @@ impl KernelState {
                     &mut self.caps,
                     &mut self.untyped,
                     &mut self.endpoints,
+                    &mut self.notifications,
                     me,
                     [x[10], x[11], x[12], x[13]],
                 );
@@ -1047,6 +1106,8 @@ impl KernelState {
             let event = if irq == UART_IRQ && irq_data <= 0xFF {
                 Event::UartInput(irq_data as u8)
             } else {
+                // A device bound to a notification: tell the handler.
+                self.irq_fired(irq);
                 Event::None
             };
             (event, false)
@@ -1079,6 +1140,8 @@ impl KernelState {
             next_thread_idx,
             flush_tlb: 0,
             ack_external_irq,
+            irq_enable_mask: core::mem::take(&mut self.irq_enable_mask),
+            irq_disable_mask: core::mem::take(&mut self.irq_disable_mask),
         };
 
         (action, event)
@@ -1292,7 +1355,7 @@ mod tests {
 
     #[test]
     fn unknown_syscalls_fail_with_nosys_and_zero_value() {
-        for number in [0, 17, 62, 64, 65, 999, u64::MAX] {
+        for number in [0, 22, 62, 64, 65, 999, u64::MAX] {
             let mut k = kernel();
             let (_, out) = ecall(&mut k, number, 7);
             assert_eq!(out, Event::None, "syscall {number}");
@@ -1934,6 +1997,11 @@ mod tests {
         assert_eq!(defined("ERR_NO_REPLY"), ERR_NO_REPLY);
         assert_eq!(defined("ERR_IPC_CANCELED"), ERR_IPC_CANCELED);
         assert_eq!(defined("ERR_NO_TRANSFER"), ERR_NO_TRANSFER);
+        assert_eq!(defined("SYS_SIGNAL"), SYS_SIGNAL);
+        assert_eq!(defined("SYS_WAIT"), SYS_WAIT);
+        assert_eq!(defined("SYS_POLL"), SYS_POLL);
+        assert_eq!(defined("SYS_IRQ_BIND"), SYS_IRQ_BIND);
+        assert_eq!(defined("SYS_IRQ_ACK"), SYS_IRQ_ACK);
         assert_eq!(defined("SYS_SEND"), SYS_SEND);
         assert_eq!(defined("SYS_RECV"), SYS_RECV);
         assert_eq!(defined("SYS_CALL"), SYS_CALL);

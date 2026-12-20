@@ -25,6 +25,11 @@
 #define SYS_CALL       14 /* like SYS_SEND, then waits for the reply (same result registers as SYS_RECV) */
 #define SYS_REPLY      15 /* a1 = label, a2..a5 = words; answers the caller this thread is serving */
 #define SYS_REPLY_RECV 16 /* SYS_REPLY, then SYS_RECV on endpoint slot a0 */
+#define SYS_SIGNAL     17 /* a0 = notification slot (WRITE); sets the capability's badge bits (bit 0 if unbadged) */
+#define SYS_WAIT       18 /* a0 = notification slot (READ); returns the bits in a1 and clears them, blocks while zero */
+#define SYS_POLL       19 /* like SYS_WAIT, but returns 0 in a1 instead of blocking */
+#define SYS_IRQ_BIND   20 /* a0 = irq slot (WRITE), a1 = notification slot (WRITE); the interrupt signals it */
+#define SYS_IRQ_ACK    21 /* a0 = irq slot (WRITE); unmask the interrupt after handling it */
 
 /* Test builds only (`make ktest`): the checker reports its verdict. a0 = 0 for pass,
  * otherwise the number of the failed check. Normal builds answer ERR_NOSYS. */

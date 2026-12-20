@@ -43,6 +43,18 @@ void plat_plic_complete(uint32_t irq_id) {
     *PLIC_CLAIM_COMPLETE(plic_context) = irq_id;
 }
 
+void plat_plic_set_enabled(uint32_t irq_id, bool enabled) {
+    if (irq_id == 0 || irq_id > 31 || irq_id == UART0_IRQ) {
+        return;
+    }
+    if (enabled) {
+        *PLIC_PRIORITY(irq_id) = 1;
+        *PLIC_ENABLE(plic_context) |= 1u << irq_id;
+    } else {
+        *PLIC_ENABLE(plic_context) &= ~(1u << irq_id);
+    }
+}
+
 void plat_poweroff(uint32_t status) {
     if (status == 0) {
         *TEST_FINISHER = TEST_FINISHER_PASS;

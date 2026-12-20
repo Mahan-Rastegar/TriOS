@@ -373,7 +373,10 @@ impl CapSpace {
             let carved = parent.kind == ObjectType::Untyped
                 && matches!(
                     cap.kind,
-                    ObjectType::Frame | ObjectType::Untyped | ObjectType::Endpoint
+                    ObjectType::Frame
+                        | ObjectType::Untyped
+                        | ObjectType::Endpoint
+                        | ObjectType::Notification
                 )
                 && cap.badge == 0;
             if !(carved || (cap.kind == parent.kind && cap.object == parent.object && badge_ok))

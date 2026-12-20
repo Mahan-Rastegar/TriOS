@@ -16,6 +16,8 @@ typedef struct {
     uint32_t next_thread_idx;
     uint8_t  flush_tlb;
     uint8_t  ack_external_irq;
+    uint32_t irq_enable_mask;  /* bit n: enable PLIC interrupt n (bound or acknowledged) */
+    uint32_t irq_disable_mask; /* bit n: disable PLIC interrupt n (fired, waiting for its ack) */
 } HalAction;
 
 /* Value of HalAction.next_thread_idx / rust_kernel_init() when no thread can run. */

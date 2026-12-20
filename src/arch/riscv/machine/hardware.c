@@ -327,8 +327,20 @@ TrapFrame *hal_dispatch_trap(TrapFrame *current_frame, uint64_t scause, uint64_t
         sbi_set_timer(read_time() + action.next_timer_cmp);
     }
 
+    /* A bound interrupt that fired stays disabled until its handler acknowledges it. Disable
+     * before completing the claim, or a level-triggered device would fire again at once. */
+    for (uint32_t irq = 1; irq < 32; irq++) {
+        if (action.irq_disable_mask & (1u << irq)) {
+            plat_plic_set_enabled(irq, false);
+        }
+    }
     if (action.ack_external_irq != 0) {
         plat_plic_complete(action.ack_external_irq);
+    }
+    for (uint32_t irq = 1; irq < 32; irq++) {
+        if (action.irq_enable_mask & (1u << irq)) {
+            plat_plic_set_enabled(irq, true);
+        }
     }
 
     if (action.next_thread_idx == NO_THREAD) {
