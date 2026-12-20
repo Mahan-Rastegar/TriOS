@@ -82,7 +82,7 @@ only `a0` and `a1`.
 
 Call 22 is specified in [Fault forwarding](faults.md); it changes only `a0` and `a1`.
 
-Call 23 is specified in [Capabilities](capabilities.md#the-root-task-and-its-boot-capabilities-t48-adr-0020-proposed); it changes only `a0` and `a1`.
+Call 23 is specified in [Capabilities](capabilities.md#the-root-task-and-its-boot-capabilities-t48-adr-0020); it changes only `a0` and `a1`.
 
 Calls 17 to 21 are specified in [Notifications and interrupts](notifications.md); they change only `a0` and `a1`.
 

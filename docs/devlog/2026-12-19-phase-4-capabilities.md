@@ -54,7 +54,7 @@ it is taken back.
   faulted thread is ended if its handler dies, receives again without replying, or its endpoint goes. The handler cannot yet
   change the thread's registers or pc: that needs thread objects.
 
-* T4.8 (2026-12-20): ADR-0020 (proposed). Thread 0 is the root task. At boot it receives `Untyped` capabilities for the
+* T4.8 (2026-12-20): ADR-0020 (accepted). Thread 0 is the root task. At boot it receives `Untyped` capabilities for the
   eight largest untouched blocks (slots 1 to 8, largest first), an `IrqControl` capability (slot 9) and boot information in
   `a0` to `a3`. `SYS_IRQ_GET` makes `Irq` capabilities from the control (one per interrupt; revoking the control takes them
   all back), and `SYS_CAP_INFO` now tells the size of untyped memory. Limits: 16 slots per thread (ten are taken at boot) and

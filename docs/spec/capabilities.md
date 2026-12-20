@@ -91,7 +91,7 @@ A failed call changes nothing.
 * What an `Endpoint` capability allows, and how a capability travels in a message (one copy, needs `GRANT`; ADR-0017), is in [Endpoint IPC](ipc.md).
 * Creating threads and notifications from untyped memory (T4.6), and mapping frames (a later task).
 
-## The root task and its boot capabilities (T4.8, ADR-0020, proposed)
+## The root task and its boot capabilities (T4.8, ADR-0020)
 
 Thread 0 is the root task. Before its first instruction the kernel gives it:
 

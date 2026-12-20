@@ -71,7 +71,7 @@ Tasks are ordered by what they need. Those marked "now" were done with ADR-0013;
 | P9.2 namespace library `lib/ns` | nothing | now |
 | P9.3 `lib/ramfs`: the first server as a state machine, loopback tests | P9.1 | now |
 | P9.4 transport over endpoint IPC; `msize` equals the IPC buffer | Phase 4 T4.4 | later |
-| P9.5 `init` builds the first namespace; `/srv` registry of endpoints | T4.8 (done, ADR-0020 proposed), P9.4 | later (T6.1) |
+| P9.5 `init` builds the first namespace; `/srv` registry of endpoints | T4.8 (done, ADR-0020 accepted), P9.4 | later (T6.1) |
 | P9.6 console server `/dev/cons` (UART capability and interrupt notification) | T4.6, P9.4 | later (T6.2) |
 | P9.7 `ramfs` as a program, mounted at `/` and `/tmp` | P9.4 | later (T6.4) |
 | P9.8 process server: spawn with an explicit namespace and endpoint set | P9.5, T7.2 | later |

@@ -104,4 +104,4 @@ and CNodes if the flat table is outgrown. This page grows one section per object
 
 Thread 0 receives untyped capabilities for the eight largest untouched blocks (slots 1 to 8), an `IrqControl` capability (slot 9)
 and boot information in `a0` to `a3` (`KernelState::give_boot_caps`, called from `rust_kernel_init` after the memory table is
-loaded). Specification: [Capabilities](../spec/capabilities.md), ADR-0020 (proposed).
+loaded). Specification: [Capabilities](../spec/capabilities.md), ADR-0020.

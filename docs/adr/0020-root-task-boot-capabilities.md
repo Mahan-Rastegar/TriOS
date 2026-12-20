@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-0020: The root task's boot capabilities: the largest untyped blocks, an interrupt control, registers as boot information
 
-- **Status:** proposed (written 2026-12-20 with task T4.8; waiting for the author)
+- **Status:** accepted by the author on 2026-12-20 (written the same day with task T4.8)
 - **Date:** 2026-12-20
 
 ## Context
