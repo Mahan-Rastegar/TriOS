@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-0018: Notifications and interrupt capabilities: signal bits, bound interrupts, mask until acknowledged
 
-- **Status:** proposed (written 2026-12-20 with task T4.6; waiting for the author's decision)
+- **Status:** accepted by the author on 2026-12-20 (written the same day with task T4.6)
 - **Date:** 2026-12-20
 
 ## Context

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Notifications and interrupts (version 0)
 
-Normative. Decision record: ADR-0018 (proposed). Implementation: `src/kernel/src/notify.rs`. Numbers and error codes are
+Normative. Decision record: ADR-0018 (accepted). Implementation: `src/kernel/src/notify.rs`. Numbers and error codes are
 in [System call ABI](syscall-abi.md) and `include/abi/trios_abi.h`.
 
 ## Notification
