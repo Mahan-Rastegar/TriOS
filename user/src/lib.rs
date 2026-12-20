@@ -138,7 +138,14 @@ fn ipc(number: usize, slot: usize, m: Message, a6: usize) -> Received {
             options(nostack),
         );
     }
-    Received { error: err, msg: Message { label, words: [w0, w1, w2, w3] }, badge }
+    Received {
+        error: err,
+        msg: Message {
+            label,
+            words: [w0, w1, w2, w3],
+        },
+        badge,
+    }
 }
 
 /// Send `m` through the endpoint capability in `ep` and wait until a receiver has taken it.
