@@ -74,9 +74,12 @@ Any number that is not assigned returns `ERR_NOSYS`; the calling thread keeps ru
 | 19 | `SYS_POLL` | `a0` notification slot | the bits | take the bits without blocking |
 | 20 | `SYS_IRQ_BIND` | `a0` irq slot, `a1` notification slot | 0 | bind an interrupt to a notification |
 | 21 | `SYS_IRQ_ACK` | `a0` irq slot | 0 | enable the interrupt again |
+| 22 | `SYS_SET_FAULT_HANDLER` | `a0` thread slot, `a1` endpoint slot or all ones | 0 | send a thread's faults to an endpoint |
 
 Calls 6 to 11 are specified in [Capabilities](capabilities.md). They use arguments `a0` to `a3`, and still change
 only `a0` and `a1`.
+
+Call 22 is specified in [Fault forwarding](faults.md); it changes only `a0` and `a1`.
 
 Calls 17 to 21 are specified in [Notifications and interrupts](notifications.md); they change only `a0` and `a1`.
 

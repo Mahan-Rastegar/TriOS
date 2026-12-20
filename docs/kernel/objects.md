@@ -20,6 +20,7 @@ A fixed table of `MAX_THREADS` slots (16; 24 in the test flavour) in `KernelStat
 | `slice`, `slice_left` | time slice length and ticks left | `slice` at least 1 |
 | `queued` | position in line | meaningful only while `Runnable`; smaller runs first within a priority |
 | `block`, `wake_at` | why the thread is `Blocked` (`Sleep`, or `Send`, `Call`, `Recv` at an endpoint, `Reply` to a server), and the tick it wakes at | `block` is `None` unless `Blocked`; a sleeper wakes at the first tick with `ticks >= wake_at` |
+| `fault`, `faulted`, `fault_msg` | the endpoint and badge that get the thread's faults, whether it waits for its handler, and the message the handler sees | see [Fault forwarding](../spec/faults.md) |
 | `ipc_seq`, `ipc_badge`, `reply_to` | arrival number while waiting at an endpoint, the badge to deliver, and the caller this thread serves | see [Endpoint IPC](../spec/ipc.md); checked by `ipc_invariant_holds` |
 
 Checked by `KernelState::invariant_holds` in the random-walk tests and in `make ktest`.
@@ -96,5 +97,5 @@ ADR-0018.
 
 ## What is missing
 
-Fault forwarding (T4.7), retyping to threads and other objects, mapping frames, CNodes if the flat table is outgrown,
+Retyping to threads and other objects, mapping frames, CNodes if the flat table is outgrown,
 and the root task's initial capabilities (T4.8). This page grows one section per object when they exist.

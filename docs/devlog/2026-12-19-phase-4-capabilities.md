@@ -48,6 +48,12 @@ it is taken back.
   Limit: the host tests call the trap handler with an interrupt number; no device in the QEMU test image interrupts, so the
   PLIC enable and disable path is built and linked but never triggered.
 
-**Not done yet:** T4.7 and T4.8 (fault forwarding, root task), mapping frames, retyping to threads.
+* T4.7 (2026-12-20): ADR-0019 (proposed). `SYS_SET_FAULT_HANDLER` gives a thread an endpoint and badge for its faults.
+  A user exception makes the thread call that endpoint with label 1 and the words scause, sepc, stval, 0; its registers
+  are not touched. The handler's reply resumes it (label 0, the instruction runs again) or ends it (any other label). A
+  faulted thread is ended if its handler dies, receives again without replying, or its endpoint goes. The handler cannot yet
+  change the thread's registers or pc: that needs thread objects.
+
+**Not done yet:** T4.8 (root task), mapping frames, retyping to threads.
 The capability, retype and IPC system calls have no end-to-end test on the real image; the host tests cover them, and the production
 user programs do not call them yet.

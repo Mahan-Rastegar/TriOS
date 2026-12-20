@@ -98,7 +98,7 @@ All seven fields of `HalAction` are used (the last two, `irq_enable_mask` and `i
 | `1<<63 \| 5` | supervisor timer interrupt | switch to the next thread, request the next tick |
 | `1<<63 \| 9` | supervisor external interrupt (the PLIC) | the HAL has already claimed the interrupt number and, for the UART (source 10), read the byte; the core reports `UartInput(byte)`, the interrupt is completed (`ack_external_irq`) and the interrupted thread keeps running |
 | other interrupt (top bit set) | not enabled by the kernel | ignored |
-| any other exception | a user fault (illegal instruction, page fault, ...) | the faulting thread becomes `Dead` and the kernel reports `[kernel] thread N killed: scause=... sepc=... stval=...`; the other threads keep running |
+| any other exception | a user fault (illegal instruction, page fault, ...) | if the thread has a fault handler it is blocked and the fault is sent to the handler ([Fault forwarding](../spec/faults.md)); otherwise the faulting thread becomes `Dead` and the kernel reports `[kernel] thread N killed: scause=... sepc=... stval=...`; the other threads keep running |
 
 ## Exercise log (fill in)
 

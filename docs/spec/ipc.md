@@ -62,6 +62,8 @@ with `ERR_IPC_CANCELED` to the caller when the server
 * receives again without replying (a server must reply to a caller before taking the next message), or
 * dies, or is killed by a fault.
 
+A thread that faults and has a handler also waits in a call; see [Fault forwarding](faults.md).
+
 If the caller dies first, the server's slot is cleared, and its reply fails with `ERR_NO_REPLY`.
 
 ## Scheduling
