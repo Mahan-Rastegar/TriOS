@@ -12,6 +12,14 @@ build = "build.rs"
 name = "trios"
 
 [[bin]]
+name = "init"
+path = "src/bin/init.rs"
+
+[[bin]]
+name = "hello"
+path = "src/bin/hello.rs"
+
+[[bin]]
 name = "ping"
 path = "src/bin/ping.rs"
 

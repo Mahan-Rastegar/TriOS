@@ -24,7 +24,7 @@ QEMU="${QEMU:-qemu-system-riscv64}"
 KERNEL="${KERNEL:-build/kernel.elf}"
 TIMEOUT="${TIMEOUT:-8}"
 MIN_COUNT="${MIN_COUNT:-2}"
-EXPECT="${EXPECT:-[kernel] memory: RAM 0x80000000..0x88000000 (128 MiB)|thread 2 killed: scause=0x2|[kernel] thread 2 address space freed|[uart] rx 'H' (0x48)}"
+EXPECT="${EXPECT:-[kernel] memory: RAM 0x80000000..0x88000000 (128 MiB)|thread 4 killed: scause=0x2|[kernel] thread 4 address space freed|[uart] rx 'H' (0x48)}"
 INPUT="${INPUT-Hi}"
 INPUT_DELAY="${INPUT_DELAY:-3}"
 
@@ -46,7 +46,6 @@ if [ "$rc" -ne 124 ] && [ "$rc" -ne 0 ]; then
     cat "$out" >&2
     exit 1
 fi
-
 # Strip carriage returns so the greps behave the same everywhere.
 tr -d '\r' <"$out" >"$out.clean"
 mv "$out.clean" "$out"
@@ -60,9 +59,17 @@ fi
 ping=$(grep -ao '\[PING\]' "$out" | wc -l)
 pong=$(grep -ao '\[PONG\]' "$out" | wc -l)
 idle=$(grep -ao '\[IDLE\]' "$out" | wc -l)
+hello=$(grep -ao '\[HELLO\] #[0-9]*: the server says "hello" (badge 7)' "$out" | wc -l)
 # PING and PONG sleep between lines, so the lowest-priority thread must get the CPU meanwhile.
 if [ "$ping" -lt "$MIN_COUNT" ] || [ "$pong" -lt "$MIN_COUNT" ] || [ "$idle" -lt "$MIN_COUNT" ]; then
     echo "smoke: expected >= $MIN_COUNT of each marker, saw PING=$ping PONG=$pong IDLE=$idle" >&2
+    echo "---- serial output ----" >&2
+    cat "$out" >&2
+    exit 1
+fi
+# The root task makes an endpoint and gives it to the client, which calls the server over IPC.
+if ! grep -aq '\[INIT\] hello server ready' "$out" || [ "$hello" -lt "$MIN_COUNT" ]; then
+    echo "smoke: the hello server did not answer the client over IPC (answers seen: $hello)" >&2
     echo "---- serial output ----" >&2
     cat "$out" >&2
     exit 1
@@ -81,4 +88,4 @@ for text in "${wanted[@]}"; do
     fi
 done
 
-echo "smoke: OK (PING=$ping PONG=$pong IDLE=$idle in ${TIMEOUT}s)"
+echo "smoke: OK (PING=$ping PONG=$pong IDLE=$idle HELLO=$hello in ${TIMEOUT}s)"

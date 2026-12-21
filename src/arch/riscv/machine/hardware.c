@@ -18,11 +18,13 @@ extern void restore_user_context(TrapFrame *tf);
 extern const char user_image_ktest_start[], user_image_ktest_end[];
 #define FIRST_USER_IMAGE user_image_ktest_start
 #else
+extern const char user_image_init_start[], user_image_init_end[];
+extern const char user_image_hello_start[], user_image_hello_end[];
 extern const char user_image_ping_start[], user_image_ping_end[];
 extern const char user_image_pong_start[], user_image_pong_end[];
 extern const char user_image_bad_start[], user_image_bad_end[];
 extern const char user_image_idle_start[], user_image_idle_end[];
-#define FIRST_USER_IMAGE user_image_ping_start
+#define FIRST_USER_IMAGE user_image_init_start
 #endif
 
 #define SCAUSE_S_EXTERNAL ((1ULL << 63) | 9)
@@ -33,6 +35,8 @@ static const UserImage user_images[] = {
 #ifdef KTEST
     IMAGE_OF(ktest),
 #else
+    IMAGE_OF(init),
+    IMAGE_OF(hello),
     IMAGE_OF(ping),
     IMAGE_OF(pong),
     IMAGE_OF(bad),
@@ -46,12 +50,14 @@ static const ThreadSpec thread_specs[] = {
      * scripts/ktest.sh and the table below depend on it). */
 #include "ktest_entries.h"
 #else
-    { .image = 0, .priority = 10, .slice_ticks = 1 },    /* ping */
-    { .image = 1, .priority = 10, .slice_ticks = 1 },    /* pong */
-    { .image = 2, .priority = 10, .slice_ticks = 1 },    /* bad: misbehaves on purpose, thread 2 */
+    { .image = 0, .priority = 10, .slice_ticks = 1 },    /* init: the root task and the hello server, thread 0 */
+    { .image = 1, .priority = 10, .slice_ticks = 1 },    /* hello: the client of the hello server, thread 1 */
+    { .image = 2, .priority = 10, .slice_ticks = 1 },    /* ping */
+    { .image = 3, .priority = 10, .slice_ticks = 1 },    /* pong */
+    { .image = 4, .priority = 10, .slice_ticks = 1 },    /* bad: misbehaves on purpose, thread 4 */
     /* idle: the lowest priority; it runs only while every other thread sleeps or is dead, so the
      * kernel always has something to run (it has no idle loop of its own). */
-    { .image = 3, .priority = 0, .slice_ticks = 1 },
+    { .image = 5, .priority = 0, .slice_ticks = 1 },
 #endif
 };
 

@@ -41,7 +41,7 @@ USER_HDRS   = $(BUILD_DIR)/ktest_entries.h
 else
 BUILD_DIR   = build
 # The Rust programs in user/ (the ELF files are copied to $(BUILD_DIR)/user/NAME.elf).
-USER_IMAGES = ping pong bad idle
+USER_IMAGES = init hello ping pong bad idle
 USER_HDRS   =
 endif
 USER_ELFS   = $(foreach n,$(USER_IMAGES),$(BUILD_DIR)/user/$(n).elf)
