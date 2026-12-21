@@ -180,6 +180,7 @@ pub const SYS_IRQ_BIND: u64 = 20;
 pub const SYS_IRQ_ACK: u64 = 21;
 pub const SYS_SET_FAULT_HANDLER: u64 = 22;
 pub const SYS_IRQ_GET: u64 = 23;
+pub const SYS_CAP_GIVE: u64 = 24;
 /// Only exists when built with the `ktest` feature; otherwise it is `ERR_NOSYS`.
 pub const SYS_KTEST_DONE: u64 = 63;
 
@@ -281,6 +282,13 @@ pub struct Thread {
     pub faulted: bool,
     /// Label and four words of the fault message.
     pub fault_msg: [u64; 5],
+}
+
+impl Thread {
+    /// The thread exists and has not finished: it has a capability table that can be given things.
+    pub fn is_live(&self) -> bool {
+        !matches!(self.state, ThreadState::Inactive | ThreadState::Dead)
+    }
 }
 
 impl Thread {
@@ -541,7 +549,7 @@ fn retype_call(
     }
 }
 
-fn cap_code(e: CapError) -> u64 {
+pub(crate) fn cap_code(e: CapError) -> u64 {
     match e {
         CapError::OutOfRange | CapError::BadBadge => ERR_INVALID_ARG,
         CapError::EmptySlot => ERR_EMPTY_SLOT,
@@ -958,6 +966,9 @@ impl KernelState {
         let arg0 = thread.frame.x[10];
         if number == SYS_IRQ_GET {
             return self.irq_get_syscall();
+        }
+        if number == SYS_CAP_GIVE {
+            return self.give_syscall();
         }
         if number == SYS_SET_FAULT_HANDLER {
             return self.fault_syscall();
@@ -1387,7 +1398,7 @@ mod tests {
 
     #[test]
     fn unknown_syscalls_fail_with_nosys_and_zero_value() {
-        for number in [0, 24, 62, 64, 65, 999, u64::MAX] {
+        for number in [0, 25, 62, 64, 65, 999, u64::MAX] {
             let mut k = kernel();
             let (_, out) = ecall(&mut k, number, 7);
             assert_eq!(out, Event::None, "syscall {number}");
@@ -1432,7 +1443,14 @@ mod tests {
 
     #[test]
     fn syscalls_change_only_a0_and_a1() {
-        for number in [SYS_PUTC, SYS_YIELD, SYS_GETTID, SYS_IRQ_GET, 999] {
+        for number in [
+            SYS_PUTC,
+            SYS_YIELD,
+            SYS_GETTID,
+            SYS_IRQ_GET,
+            SYS_CAP_GIVE,
+            999,
+        ] {
             let mut k = kernel();
             for (i, r) in k.threads[0].frame.x.iter_mut().enumerate() {
                 *r = 0x1111_0000 + i as u64;
@@ -2036,6 +2054,7 @@ mod tests {
         assert_eq!(defined("SYS_IRQ_ACK"), SYS_IRQ_ACK);
         assert_eq!(defined("SYS_SET_FAULT_HANDLER"), SYS_SET_FAULT_HANDLER);
         assert_eq!(defined("SYS_IRQ_GET"), SYS_IRQ_GET);
+        assert_eq!(defined("SYS_CAP_GIVE"), SYS_CAP_GIVE);
         assert_eq!(defined("FAULT_USER_EXCEPTION"), FAULT_USER_EXCEPTION);
         assert_eq!(defined("SYS_SEND"), SYS_SEND);
         assert_eq!(defined("SYS_RECV"), SYS_RECV);

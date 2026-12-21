@@ -28,7 +28,10 @@ pub const NOTIFICATION_BITS: u32 = 4;
 pub const BOOT_UNTYPED_FIRST: usize = 1;
 pub const BOOT_UNTYPED_MAX: usize = 8;
 pub const BOOT_IRQ_CONTROL: usize = 9;
-pub const BOOT_FIRST_FREE: usize = 10;
+/// Capabilities to the other boot threads come next (ADR-0021): at most `BOOT_THREAD_MAX`, in thread
+/// order, starting here. The slot after the last one is the first free slot.
+pub const BOOT_THREAD_FIRST: usize = 10;
+pub const BOOT_THREAD_MAX: usize = 4;
 
 /// The highest interrupt number that can be bound (the PLIC enable word covers 1 to 31).
 pub const MAX_IRQ: u32 = 31;
@@ -169,17 +172,20 @@ impl KernelState {
                 .is_ok()
     }
 
-    /// Meant to be called once, at boot, when every block is still in the table as the boot plan made it:
-    /// later, objects made by retyping would be given out as well.
-    ///
     /// Give the root task (thread `root`) its boot capabilities, and tell it where they are in
     /// registers `a0` to `a3` (ADR-0020):
     ///
     /// * slots `BOOT_UNTYPED_FIRST` to `BOOT_UNTYPED_FIRST + BOOT_UNTYPED_MAX - 1`: untyped
     ///   capabilities for the largest blocks of free memory, the largest first;
     /// * slot `BOOT_IRQ_CONTROL`: the interrupt control capability;
+    /// * from slot `BOOT_THREAD_FIRST`: `Thread` capabilities (all rights) for the other threads
+    ///   that exist, at most `BOOT_THREAD_MAX`, in thread order (ADR-0021);
     /// * `a0` = how many untyped capabilities, `a1` = the first untyped slot, `a2` = the
-    ///   interrupt control slot, `a3` = the first slot that is still empty.
+    ///   interrupt control slot, `a3` = the first slot that is still empty, `a4` = how many
+    ///   thread capabilities.
+    ///
+    /// Meant to be called once, at boot, when every block is still in the table as the boot plan
+    /// made it: later, objects made by retyping would be given out as well.
     pub fn give_boot_caps(&mut self, root: usize) {
         let mut blocks: [(u64, usize); crate::untyped::MAX_UT_OBJECTS] =
             [(0, 0); crate::untyped::MAX_UT_OBJECTS];
@@ -212,11 +218,68 @@ impl KernelState {
             badge: 0,
         };
         let _ = self.caps.insert_root(root, BOOT_IRQ_CONTROL, control);
+        let mut threads = 0;
+        for t in 0..MAX_THREADS {
+            if t == root || !self.threads[t].is_live() || threads == BOOT_THREAD_MAX {
+                continue;
+            }
+            let cap = crate::caps::Cap {
+                kind: ObjectType::Thread,
+                object: t as u64,
+                rights: Rights::ALL,
+                badge: 0,
+            };
+            let _ = self
+                .caps
+                .insert_root(root, BOOT_THREAD_FIRST + threads, cap);
+            threads += 1;
+        }
         let x = &mut self.threads[root].frame.x;
         x[10] = given as u64;
         x[11] = BOOT_UNTYPED_FIRST as u64;
         x[12] = BOOT_IRQ_CONTROL as u64;
-        x[13] = BOOT_FIRST_FREE as u64;
+        x[13] = (BOOT_THREAD_FIRST + threads) as u64;
+        x[14] = threads as u64;
+    }
+
+    /// `SYS_CAP_GIVE`: `a0` = slot of a `Thread` capability with `GRANT`, `a1` = slot of the
+    /// capability to give, `a2` = an empty slot in the other thread's table, `a3` = a mask of
+    /// rights to keep. The other thread gets a copy (a child of the given capability) with the
+    /// rights `a3` allows. The first thing the root task does with it is to give every boot
+    /// thread the capabilities it needs (ADR-0021).
+    pub(crate) fn give_syscall(&mut self) -> (Event, bool) {
+        let me = self.current;
+        let x = self.threads[me].frame.x;
+        let result = self.give(me, [x[10], x[11], x[12], x[13]]);
+        let t = &mut self.threads[me];
+        t.frame.x[10] = result.err().unwrap_or(ERR_OK);
+        t.frame.x[11] = 0;
+        (Event::None, false)
+    }
+
+    fn give(&mut self, me: usize, a: [u64; 4]) -> Result<(), u64> {
+        let slot = |v: u64| usize::try_from(v).ok().filter(|&s| s < CSLOTS);
+        let thread_slot = slot(a[0]).ok_or(ERR_INVALID_ARG)?;
+        let src = slot(a[1]).ok_or(ERR_INVALID_ARG)?;
+        let dst = slot(a[2]).ok_or(ERR_INVALID_ARG)?;
+        let tcap = self
+            .caps
+            .lookup(me, thread_slot)
+            .map_err(|_| ERR_EMPTY_SLOT)?;
+        if tcap.kind != ObjectType::Thread {
+            return Err(ERR_INVALID_ARG);
+        }
+        if Rights::GRANT.and(tcap.rights) != Rights::GRANT {
+            return Err(ERR_NO_RIGHT);
+        }
+        let target = usize::try_from(tcap.object)
+            .ok()
+            .filter(|&t| t < MAX_THREADS && self.threads[t].is_live())
+            .ok_or(ERR_INVALID_ARG)?;
+        let mask = Rights((a[3] & u64::from(Rights::ALL.0)) as u8);
+        self.caps
+            .copy((me, src), (target, dst), mask)
+            .map_err(crate::sched::cap_code)
     }
 
     /// `SYS_IRQ_GET`: `a0` = slot of the interrupt control capability, `a1` = interrupt number,
@@ -473,7 +536,8 @@ mod tests {
     use crate::caps::Cap;
     use crate::sched::{
         HalAction, SCAUSE_ECALL_FROM_U, SCAUSE_SUPERVISOR_EXTERNAL, SCAUSE_SUPERVISOR_TIMER,
-        SYS_CAP_DELETE, SYS_CAP_INFO, SYS_CAP_REVOKE, SYS_IRQ_GET, SYS_UNTYPED_RETYPE,
+        SYS_CAP_DELETE, SYS_CAP_GIVE, SYS_CAP_INFO, SYS_CAP_REVOKE, SYS_IRQ_GET,
+        SYS_UNTYPED_RETYPE,
     };
     use crate::untyped::UntypedTable;
 
@@ -910,6 +974,10 @@ mod tests {
 
     // ---- the root task's boot capabilities (task T4.8, ADR-0020) ----
 
+    /// The first free slot of the root task in the kernels below: thread 1 has a capability in slot
+    /// `BOOT_THREAD_FIRST`.
+    const FREE_SLOT: usize = BOOT_THREAD_FIRST + 1;
+
     /// A kernel whose boot table holds one block for each size in `bits`, in this order.
     fn kernel_with_blocks(bits: &[u32]) -> KernelState {
         let mut k = KernelState::new();
@@ -945,18 +1013,25 @@ mod tests {
         let c = k.caps.lookup(0, BOOT_IRQ_CONTROL).unwrap();
         assert_eq!(c.kind, ObjectType::IrqControl);
         assert_eq!(c.rights, Rights::ALL);
+        // The one other thread (thread 1): a capability to it comes next; the slot after is free.
+        let tc = k.caps.lookup(0, BOOT_THREAD_FIRST).unwrap();
+        assert_eq!(
+            (tc.kind, tc.object, tc.rights),
+            (ObjectType::Thread, 1, Rights::ALL)
+        );
         assert!(
-            k.caps.lookup(0, BOOT_FIRST_FREE).is_err(),
+            k.caps.lookup(0, FREE_SLOT).is_err(),
             "the first free slot is free"
         );
         let x = k.threads[0].frame.x;
         assert_eq!(
-            (x[10], x[11], x[12], x[13]),
+            (x[10], x[11], x[12], x[13], x[14]),
             (
                 BOOT_UNTYPED_MAX as u64,
                 BOOT_UNTYPED_FIRST as u64,
                 BOOT_IRQ_CONTROL as u64,
-                BOOT_FIRST_FREE as u64
+                FREE_SLOT as u64,
+                1
             )
         );
         assert!(k.invariant_holds());
@@ -1030,11 +1105,11 @@ mod tests {
         f.x[10] = BOOT_UNTYPED_FIRST as u64;
         f.x[11] = 4; // endpoint
         f.x[12] = 4; // 2^4 bytes
-        f.x[13] = BOOT_FIRST_FREE as u64;
+        f.x[13] = FREE_SLOT as u64;
         k.handle_trap(SCAUSE_ECALL_FROM_U, 0);
         assert_eq!(result(&k, 0).0, ERR_OK);
         assert_eq!(
-            k.caps.lookup(0, BOOT_FIRST_FREE).unwrap().kind,
+            k.caps.lookup(0, FREE_SLOT).unwrap().kind,
             ObjectType::Endpoint
         );
         assert!(k.invariant_holds());
@@ -1050,10 +1125,10 @@ mod tests {
             f.x[10] = BOOT_UNTYPED_FIRST as u64;
             f.x[11] = kind;
             f.x[12] = 4;
-            f.x[13] = BOOT_FIRST_FREE as u64;
+            f.x[13] = FREE_SLOT as u64;
             k.handle_trap(SCAUSE_ECALL_FROM_U, 0);
             assert_eq!(result(&k, 0).0, ERR_INVALID_ARG, "kind {kind}");
-            assert!(k.caps.lookup(0, BOOT_FIRST_FREE).is_err());
+            assert!(k.caps.lookup(0, FREE_SLOT).is_err());
         }
         // The control is not badgeable.
         let cur = k.current;
@@ -1125,8 +1200,8 @@ mod tests {
         // Nothing above changed anything.
         assert_eq!(
             k.caps.count(),
-            2 + 1 + 1,
-            "two threads, one untyped, the control"
+            2 + 1 + 1 + 1,
+            "two threads, one untyped, the control, the capability for thread 1"
         );
     }
 
@@ -1196,5 +1271,124 @@ mod tests {
             }
         }
         assert_eq!(after.sepc, before.sepc + 4);
+    }
+
+    // ---- handing capabilities to other threads (ADR-0021) ----
+
+    fn give_call(k: &mut KernelState, thread: u64, src: u64, dst: u64, mask: u64) -> u64 {
+        let cur = k.current;
+        let f = &mut k.threads[cur].frame;
+        f.x[17] = SYS_CAP_GIVE;
+        f.x[10] = thread;
+        f.x[11] = src;
+        f.x[12] = dst;
+        f.x[13] = mask;
+        k.handle_trap(SCAUSE_ECALL_FROM_U, 0);
+        assert!(k.invariant_holds(), "invariant broken by cap_give");
+        assert_eq!(result(k, cur).1, 0, "a1 is 0");
+        result(k, cur).0
+    }
+
+    #[test]
+    fn the_root_task_gets_a_capability_for_each_other_thread_up_to_four() {
+        let mut k = KernelState::new();
+        k.init(&[0x1000; 7]);
+        k.threads[2].state = ThreadState::Dead;
+        k.give_boot_caps(0);
+        // Threads 1, 3, 4, 5 (2 is dead, and only four are given).
+        let objects: Vec<u64> = (0..BOOT_THREAD_MAX)
+            .map(|i| k.caps.lookup(0, BOOT_THREAD_FIRST + i).unwrap().object)
+            .collect();
+        assert_eq!(objects, [1, 3, 4, 5]);
+        let x = k.threads[0].frame.x;
+        assert_eq!((x[13], x[14]), ((BOOT_THREAD_FIRST + 4) as u64, 4));
+        assert!(k.caps.lookup(0, BOOT_THREAD_FIRST + 4).is_err());
+        assert!(k.invariant_holds());
+    }
+
+    #[test]
+    fn cap_give_puts_a_weaker_child_into_the_other_threads_table() {
+        let mut k = root_kernel();
+        let t = BOOT_THREAD_FIRST as u64;
+        assert_eq!(give_call(&mut k, t, 1, 3, Rights::READ.0 as u64), ERR_OK);
+        let c = k.caps.lookup(1, 3).unwrap();
+        let src = k.caps.lookup(0, 1).unwrap();
+        assert_eq!(
+            (c.kind, c.object, c.badge),
+            (ObjectType::Untyped, src.object, 0)
+        );
+        assert_eq!(c.rights, Rights::READ, "only what the mask keeps");
+        // A mask can never add rights: asking for everything gives what the source has.
+        assert_eq!(
+            give_call(&mut k, t, BOOT_IRQ_CONTROL as u64, 4, 255),
+            ERR_OK
+        );
+        assert_eq!(k.caps.lookup(1, 4).unwrap().rights, Rights::ALL);
+        // Giving does not take anything away from the giver.
+        assert_eq!(k.caps.lookup(0, 1).unwrap().rights, Rights::ALL);
+        // The copy is a child: revoking the original takes it back.
+        call(&mut k, SYS_CAP_REVOKE, 1, 0);
+        assert!(k.caps.lookup(1, 3).is_err());
+        assert!(
+            k.caps.lookup(1, 4).is_ok(),
+            "a copy of another capability stays"
+        );
+        assert!(k.invariant_holds());
+    }
+
+    #[test]
+    fn cap_give_refuses_what_it_should_and_changes_nothing() {
+        let mut k = root_kernel();
+        let t = BOOT_THREAD_FIRST as u64;
+        let before = k.caps.count();
+        // Slots out of range, empty, or of the wrong kind.
+        assert_eq!(give_call(&mut k, CSLOTS as u64, 1, 3, 15), ERR_INVALID_ARG);
+        assert_eq!(give_call(&mut k, t, CSLOTS as u64, 3, 15), ERR_INVALID_ARG);
+        assert_eq!(give_call(&mut k, t, 1, CSLOTS as u64, 15), ERR_INVALID_ARG);
+        assert_eq!(give_call(&mut k, 12, 1, 3, 15), ERR_EMPTY_SLOT);
+        assert_eq!(
+            give_call(&mut k, 1, 1, 3, 15),
+            ERR_INVALID_ARG,
+            "not a Thread capability"
+        );
+        assert_eq!(
+            give_call(&mut k, t, 12, 3, 15),
+            ERR_EMPTY_SLOT,
+            "nothing to give"
+        );
+        // The destination is taken.
+        assert_eq!(give_call(&mut k, t, 1, 0, 15), ERR_SLOT_IN_USE);
+        // No GRANT right on the thread capability.
+        k.caps
+            .copy(
+                (0, BOOT_THREAD_FIRST),
+                (0, 12),
+                Rights(Rights::READ.0 | Rights::WRITE.0),
+            )
+            .unwrap();
+        let before = before + 1;
+        assert_eq!(give_call(&mut k, 12, 1, 3, 15), ERR_NO_RIGHT);
+        // The other thread is dead.
+        k.threads[1].state = ThreadState::Dead;
+        assert_eq!(give_call(&mut k, t, 1, 3, 15), ERR_INVALID_ARG);
+        assert_eq!(k.caps.count(), before, "nothing was created");
+    }
+
+    #[test]
+    fn cap_give_to_oneself_works_like_a_copy_and_changes_only_a0_and_a1() {
+        let mut k = root_kernel();
+        for (i, r) in k.threads[0].frame.x.iter_mut().enumerate() {
+            *r = 0x3333_0000 + i as u64;
+        }
+        let before = k.threads[0].frame;
+        // Slot 0 is the root's own Thread capability.
+        assert_eq!(give_call(&mut k, 0, 1, 12, 15), ERR_OK);
+        assert!(k.caps.lookup(0, 12).is_ok());
+        let after = k.threads[0].frame;
+        for i in 0..32 {
+            if ![10, 11, 12, 13, 17].contains(&i) {
+                assert_eq!(after.x[i], before.x[i], "x{i}");
+            }
+        }
     }
 }

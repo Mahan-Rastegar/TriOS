@@ -29,6 +29,7 @@ pub const SYS_IRQ_BIND: usize = 20;
 pub const SYS_IRQ_ACK: usize = 21;
 pub const SYS_SET_FAULT_HANDLER: usize = 22;
 pub const SYS_IRQ_GET: usize = 23;
+pub const SYS_CAP_GIVE: usize = 24;
 /// Label of a fault message; words are `scause`, `sepc`, `stval`, 0.
 pub const FAULT_USER_EXCEPTION: usize = 1;
 /// Reply label that resumes the faulted thread; any other label ends it.
@@ -101,16 +102,18 @@ pub fn cap_revoke(slot: usize) -> usize {
 /// Kinds of object `untyped_retype` can make.
 pub const KIND_UNTYPED: usize = 1;
 pub const KIND_FRAME: usize = 2;
+pub const KIND_ENDPOINT: usize = 4;
 /// Object type of the capability that allows `irq_get`.
 pub const KIND_IRQ_CONTROL: usize = 7;
 
 /// The root task's boot capabilities (ADR-0020): untyped memory in slots 1 to 8 (as many as there are;
 /// the count is in register a0 at start, the first slot in a1), the interrupt control in slot 9 (a2),
-/// and the first free slot is 10 (a3).
+/// then `Thread` capabilities for the other boot threads from slot 10 (their number is in a4), and the first free slot in a3.
 pub const BOOT_UNTYPED_FIRST: usize = 1;
 pub const BOOT_UNTYPED_MAX: usize = 8;
 pub const BOOT_IRQ_CONTROL: usize = 9;
-pub const BOOT_FIRST_FREE: usize = 10;
+pub const BOOT_THREAD_FIRST: usize = 10;
+pub const BOOT_THREAD_MAX: usize = 4;
 
 /// Cut a new object out of the untyped memory in `ut` (a slot with the `WRITE` right): `kind` is
 /// `KIND_UNTYPED` (smaller untyped memory) or `KIND_FRAME` (2^12 or 2^21 bytes, zeroed), `bits` its size as
@@ -253,6 +256,13 @@ pub fn irq_get(control: usize, irq: usize, dst: usize) -> usize {
     syscall4(SYS_IRQ_GET, [control, irq, dst, 0]).0
 }
 
+/// Give the thread behind the `Thread` capability in `thread` (which needs the `GRANT` right) a copy of the
+/// capability in `src`, placed in its empty slot `dst`, with the rights in `mask` (a subset of the original's).
+/// Returns the error code (0 on success).
+pub fn cap_give(thread: usize, src: usize, dst: usize, mask: usize) -> usize {
+    syscall4(SYS_CAP_GIVE, [thread, src, dst, mask]).0
+}
+
 /// Object type (low 8 bits) and rights (next 8 bits) of the capability in `slot`, or the error code.
 pub fn cap_info(slot: usize) -> Result<usize, usize> {
     match syscall(SYS_CAP_INFO, slot) {
@@ -295,6 +305,27 @@ pub fn exit(status: usize) -> ! {
     // The kernel never resumes a thread that exited.
     loop {
         core::hint::spin_loop();
+    }
+}
+
+/// The label of the "hello" call of the demo server and its client (`user/src/bin/init.rs`, `hello.rs`).
+pub const HELLO_LABEL: usize = 1;
+
+/// Print `n` in decimal.
+pub fn print_number(n: usize) {
+    let mut digits = [0u8; 20];
+    let mut i = digits.len();
+    let mut rest = n;
+    loop {
+        i -= 1;
+        digits[i] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    for &d in &digits[i..] {
+        putc(d);
     }
 }
 

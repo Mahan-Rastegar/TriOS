@@ -32,6 +32,7 @@
 #define SYS_IRQ_ACK    21 /* a0 = irq slot (WRITE); unmask the interrupt after handling it */
 #define SYS_SET_FAULT_HANDLER 22 /* a0 = thread slot (WRITE), a1 = endpoint slot (WRITE) or all ones to remove */
 #define SYS_IRQ_GET    23 /* a0 = IrqControl slot (WRITE), a1 = irq number, a2 = empty slot for the new Irq capability */
+#define SYS_CAP_GIVE   24 /* a0 = Thread slot (GRANT), a1 = source slot, a2 = empty slot in that thread, a3 = rights to keep */
 
 /* Fault messages: the handler receives label FAULT_USER_EXCEPTION, words scause, sepc, stval, 0,
  * and the badge of the endpoint capability it was set with. It answers with label 0 to resume the
