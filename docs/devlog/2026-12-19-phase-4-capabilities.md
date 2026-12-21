@@ -60,7 +60,7 @@ it is taken back.
   all back), and `SYS_CAP_INFO` now tells the size of untyped memory. Limits: 16 slots per thread (ten are taken at boot) and
   no CNodes; still no end-to-end user test of these calls.
 
-* T4.9 to T4.11 (2026-12-21): ADR-0021 (proposed). The root task gets a `Thread` capability for each other boot thread (slots
+* T4.9 to T4.11 (2026-12-21): ADR-0021 (accepted). The root task gets a `Thread` capability for each other boot thread (slots
   10 to 13) and `SYS_CAP_GIVE` (24) copies a capability into another thread's table. `user/src/bin/init.rs` makes an endpoint, gives a
   badged send-only copy to `hello`, and serves it; `hello` calls it over IPC. `make smoke` checks the answers (HELLO count), the
   first end-to-end test of IPC, capabilities and the boot capabilities on the real image. The boot image's thread numbers

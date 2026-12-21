@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-0021: Handing capabilities to other threads: boot thread capabilities and `SYS_CAP_GIVE`
 
-- **Status:** proposed (written 2026-12-21 with tasks T4.9 to T4.11; waiting for the author)
+- **Status:** accepted by the author on 2026-12-21 (written the same day with tasks T4.9 to T4.11)
 - **Date:** 2026-12-21
 
 ## Context

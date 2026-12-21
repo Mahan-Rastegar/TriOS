@@ -122,7 +122,7 @@ A refused call changes nothing. It changes only `a0` and `a1` (`a1` is 0). Revok
 `Irq` capability made from it, and the interrupts can then be handed out again. The control capability can be copied
 with fewer rights, like any other, to give a trusted server the right to make some interrupts.
 
-## Handing a capability to another thread (T4.9, ADR-0021, proposed)
+## Handing a capability to another thread (T4.9, ADR-0021)
 
 `SYS_CAP_GIVE` (24): `a0` = slot of a `Thread` capability with the `GRANT` right, `a1` = slot of the capability to give, `a2` = an
 empty slot in the other thread's table, `a3` = rights to keep. The other thread gets a copy, a child of the given capability, with

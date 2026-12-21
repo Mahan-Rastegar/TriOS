@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Boot protocol (version 0)
 
-Normative. Decision records: ADR-0020 (accepted) and ADR-0021 (proposed). Implementation: `src/kernel/src/ffi.rs`
+Normative. Decision records: ADR-0020 (accepted) and ADR-0021 (accepted). Implementation: `src/kernel/src/ffi.rs`
 (`rust_kernel_init`), `src/kernel/src/notify.rs` (`give_boot_caps`), the thread table in
 `src/arch/riscv/machine/hardware.c`. How the machine gets there is in [Boot and traps](../kernel/boot-and-traps.md).
 
