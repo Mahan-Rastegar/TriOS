@@ -47,7 +47,7 @@ The linker script places the image at `0x80200000`, where OpenSBI jumps for an S
 1. `stvec` was already set in `head.S` (the low two bits select the mode; `& ~0x3` gives *direct* mode: every trap goes to one address).
 1a. `rust_mem_init(dtb, ...)` reads RAM from the device tree and sets up the frame allocator; `rust_paging_init` builds the kernel page table and the HAL writes `satp` ([memory management](memory.md)).
 2. Prints the boot hart (`[kernel] boot hart N`) and initialises the PLIC (UART priority, enable and threshold for the S-mode context of that hart: `2N + 1` on QEMU `virt`), then sets bits 5 (STIE) and 9 (SEIE) of `sie`: supervisor timer and external interrupts may fire.
-3. Calls `rust_kernel_init(user_entries, n)`: the Rust side builds one address space per entry point and records the threads in its table, loads the table of free memory, and gives thread 0 (the root task) its boot capabilities and boot information in `a0` to `a3` (`give_boot_caps`, [capabilities](../spec/capabilities.md), ADR-0020).
+3. Calls `rust_kernel_init(user_entries, n)`: the Rust side builds one address space per entry point and records the threads in its table, loads the table of free memory, and gives thread 0 (the root task) its boot capabilities and boot information in `a0` to `a4` (`give_boot_caps`, [boot protocol](../spec/boot-protocol.md), ADR-0020, ADR-0021).
 4. Asks SBI to raise a timer interrupt `TIMER_TICK_INTERVAL` ticks from now (`sbi_set_timer`).
 5. Switches to thread 0's `satp` and jumps to it with `restore_user_context(rust_get_thread_frame(0))`.
 

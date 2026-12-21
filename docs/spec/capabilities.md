@@ -100,10 +100,10 @@ Thread 0 is the root task. Before its first instruction the kernel gives it:
 | 0 | its own `Thread` capability, as every thread has |
 | 1 to 8 | `Untyped`, all rights: the eight largest untouched blocks of free memory, largest first (equal sizes in table order); fewer if there are fewer blocks |
 | 9 | `IrqControl`, all rights |
-| 10 | the first free slot |
+| 10 to 13 | `Thread`, all rights: one for each other thread that exists at boot, in thread order, at most four (ADR-0021) |
 
 and in registers `a0` = number of untyped capabilities, `a1` = first untyped slot (1), `a2` = interrupt control slot (9),
-`a3` = first free slot (10). A block the kernel or anyone else has already taken memory from is never given away.
+`a3` = first free slot (10 plus the number of thread capabilities), `a4` = number of thread capabilities. A block the kernel or anyone else has already taken memory from is never given away.
 
 `SYS_CAP_INFO` (10) returns `kind | rights << 8` and, for an `Untyped` capability, the size of the block as a power of two in
 bits 16 and up, so the root task can tell how large each block is.
@@ -121,3 +121,19 @@ It makes an `Irq` capability (all rights, no badge) as a child of the control ca
 A refused call changes nothing. It changes only `a0` and `a1` (`a1` is 0). Revoking the control capability removes every
 `Irq` capability made from it, and the interrupts can then be handed out again. The control capability can be copied
 with fewer rights, like any other, to give a trusted server the right to make some interrupts.
+
+## Handing a capability to another thread (T4.9, ADR-0021, proposed)
+
+`SYS_CAP_GIVE` (24): `a0` = slot of a `Thread` capability with the `GRANT` right, `a1` = slot of the capability to give, `a2` = an
+empty slot in the other thread's table, `a3` = rights to keep. The other thread gets a copy, a child of the given capability, with
+its rights limited by `a3` (rights can only be taken away) and its badge. The giver keeps its own capability.
+
+| Error | When |
+|---|---|
+| `ERR_INVALID_ARG` | a slot is out of range; the capability is not a `Thread` capability; the other thread is not alive |
+| `ERR_EMPTY_SLOT` | the thread slot or the source slot is empty |
+| `ERR_NO_RIGHT` | the thread capability lacks `GRANT` |
+| `ERR_SLOT_IN_USE` | the destination slot is not empty |
+
+A refused call changes nothing. The call changes only `a0` and `a1` (`a1` is 0). Revoking the given capability removes the copy.
+

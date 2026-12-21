@@ -76,11 +76,14 @@ Any number that is not assigned returns `ERR_NOSYS`; the calling thread keeps ru
 | 21 | `SYS_IRQ_ACK` | `a0` irq slot | 0 | enable the interrupt again |
 | 22 | `SYS_SET_FAULT_HANDLER` | `a0` thread slot, `a1` endpoint slot or all ones | 0 | send a thread's faults to an endpoint |
 | 23 | `SYS_IRQ_GET` | `a0` interrupt control slot, `a1` interrupt number, `a2` empty slot | 0 | make an interrupt capability |
+| 24 | `SYS_CAP_GIVE` | `a0` thread slot, `a1` source slot, `a2` empty slot in that thread, `a3` rights to keep | 0 | copy a capability into another thread's table |
 
 Calls 6 to 11 are specified in [Capabilities](capabilities.md). They use arguments `a0` to `a3`, and still change
 only `a0` and `a1`.
 
 Call 22 is specified in [Fault forwarding](faults.md); it changes only `a0` and `a1`.
+
+Call 24 is specified in [Capabilities](capabilities.md#handing-a-capability-to-another-thread-t49-adr-0021-proposed); it changes only `a0` and `a1`.
 
 Call 23 is specified in [Capabilities](capabilities.md#the-root-task-and-its-boot-capabilities-t48-adr-0020); it changes only `a0` and `a1`.
 

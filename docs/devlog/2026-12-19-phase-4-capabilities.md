@@ -60,6 +60,12 @@ it is taken back.
   all back), and `SYS_CAP_INFO` now tells the size of untyped memory. Limits: 16 slots per thread (ten are taken at boot) and
   no CNodes; still no end-to-end user test of these calls.
 
-**Not done yet:** mapping frames, retyping to threads.
+* T4.9 to T4.11 (2026-12-21): ADR-0021 (proposed). The root task gets a `Thread` capability for each other boot thread (slots
+  10 to 13) and `SYS_CAP_GIVE` (24) copies a capability into another thread's table. `user/src/bin/init.rs` makes an endpoint, gives a
+  badged send-only copy to `hello`, and serves it; `hello` calls it over IPC. `make smoke` checks the answers (HELLO count), the
+  first end-to-end test of IPC, capabilities and the boot capabilities on the real image. The boot image's thread numbers
+  changed (`bad` is thread 4). `docs/spec/boot-protocol.md` is written.
+
+**Not done yet:** creating threads and address spaces from untyped memory, mapping frames (the rest of T4.3).
 The capability, retype and IPC system calls have no end-to-end test on the real image; the host tests cover them, and the production
 user programs do not call them yet.
