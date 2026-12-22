@@ -5,6 +5,8 @@
 - **Date:** 2026-12-22
 - **Amends:** ADR-0020 (accepted) and ADR-0021 (accepted): slot 14 is fixed for the root task's boot `AddressSpace`
   capability and `a3` (first free slot) is defined accordingly. Neither ADR is superseded; their other decisions stand.
+  ADR-0020 and ADR-0021 will get their "Amended by: ADR-0024" header lines when ADR-0024 is accepted; they are not
+  edited while it is proposed.
 - **Depends on:** ADR-0023 (proposed): point 5 (the boot image's address spaces are owned by the kernel) stays literal.
 
 ## Context
@@ -54,42 +56,51 @@ The constraints are those already in force:
    **`a3` = the first empty slot**: if `a4 < 4`, `a3 = 10 + a4` (one of slots 10 to 13 is free because there is no
    `Thread` capability there); if `a4 = 4`, slots 10 to 14 are occupied, so `a3 = 15`. Equivalently, `a3` is
    `10 + a4`, except that when that would be 14 it is 15. `a3` never points at slot 14. This amends ADR-0020's and
-   ADR-0021's boot layout and `a3` formula (their "Amended by: ADR-0024" headers record the amendment) without
-   superseding either ADR.
+   ADR-0021's boot layout and `a3` formula without superseding either ADR; ADR-0020 and ADR-0021 will get their
+   "Amended by: ADR-0024" header lines when ADR-0024 is accepted.
 
 3. **The boot `AddressSpace` capability has `READ | WRITE` and no other right.** Those are the rights mapping calls 25
    to 28 and `SYS_THREAD_CONFIGURE` (29) require on an address-space capability. `GRANT` is not needed and is not
-   given; copies (mints, copies, IPC transfer, `SYS_CAP_GIVE`) can only have the same rights or fewer.
+   given; copies (copy, IPC transfer, `SYS_CAP_GIVE`) can only have the same rights or fewer.
 
 4. **Boot-space lifetime is A2: the boot space stays kernel-owned.** ADR-0023 point 5 stays literal: root's boot
    address space belongs to the kernel and is returned to the frame pool only when no live thread runs in it. Giving
    root a capability authorizes mapping into the space; it does not transfer ownership, and deleting or revoking the
    capability does not free the space, end root or any other thread running in it, or unmap pages already mapped under
-   a `Frame` capability. The kernel keeps the boot space's `MapState` record independently of the capability's
-   lifetime, so `MapState::collect` does not forget it merely because no `AddressSpace` capability names it.
+   a `Frame` capability. The kernel keeps both the boot space's `MapState` record and its kernel-created level-1 table
+   record independently of capabilities: `MapState::collect` must keep both the boot space and its kernel-created
+   level-1 table without an `AddressSpace` or `PageTable` capability naming them. Deleting capabilities therefore
+   does not unmap root's program.
 
 5. **Deleting or revoking the boot-space capability is allowed.** It is an ordinary capability: root may delete it,
    revoke it (removing capabilities derived from it as usual, ADR-0014) or copy a weaker one to another thread. With
    no such capability in a thread's table, mapping calls and configuration calls naming the space are refused with
-   the ordinary empty-slot or right error; the kernel-owned space and its existing mappings are unaffected. Before a
-   boot address space is freed, the kernel must remove **every** capability naming that space in every thread's table
-   (including copies and capabilities transferred to other threads) and **every** `MapState` record naming it (all
-   mappings, all linked tables and the space record) and return frames mapped into it to the frame pool once, before
-   handing the space's own kernel frames back. A capability naming a freed boot space therefore cannot dangle or
-   later name a reused physical page, and a user-mapped frame cannot be freed twice or leaked. This applies when root
-   exits while copied or transferred capabilities and user-mapped frames exist: if another live thread still runs in
-   the boot space it stays until that thread ends; then the cleanup above happens, and only then is the boot space
-   returned.
+   the ordinary empty-slot or right error; the kernel-owned space, root's program and its existing mappings are
+   unaffected. Before a boot address space is freed, the kernel must remove **every** capability naming that space in
+   every thread's table (including copies and capabilities transferred to other threads) and **every** `MapState`
+   record naming it (all mappings, all linked tables and the space record). Cleanup removes capabilities and records
+   only: frames and page tables made from `Untyped` memory are never returned to the kernel frame pool by this
+   cleanup; they stay governed by their `Untyped`, `Frame` and `PageTable` capabilities and untyped memory, with only
+   the mapping and link records dropped. The only frames returned to the kernel frame pool are the frames the kernel
+   itself took to build the boot space (its root and boot tables, ELF and stack pages), returned once through the
+   normal boot-space destruction path. A capability naming a freed boot space therefore cannot dangle or later name a
+   reused physical page, and no user frame or table can be freed twice or leaked. This applies when root exits while
+   copied or transferred capabilities and user-mapped frames exist: if another live thread still runs in the boot
+   space it stays until that thread ends; then the cleanup above happens, and only then are the kernel's boot-space
+   frames returned.
 
 6. **`MapState` gains root's boot level-1 link with a kernel-created exemption, and the boot ELF range is reserved.**
    Root's boot address space is registered in `MapState` and its existing user-window level-1 link at `0x4000_0000` is
    recorded as a kernel-created table link. Because that table has no `PageTable` capability, `MapState::backed_by`
    gets an explicit exemption for kernel-created boot tables, and the link is protected from unlink: `MapState::unlink`
-   refuses it. The whole boot ELF range **`0x4000_0000` to `0x401F_FFFF` inclusive** is reserved against
-   `SYS_PT_MAP`, `SYS_FRAME_MAP`, `SYS_PT_UNMAP` and `SYS_FRAME_UNMAP` (link, map, unlink and unmap alike): any call
-   whose address lies in that range is refused, changing nothing. Root's writable mappings therefore start at
-   **`0x4020_0000`**, in a fresh level-0 table it links itself with `SYS_PT_MAP` (level 0) under the already-recorded
-   boot level-1 table. The boot ELF's level-0 table is not registered or exposed.
+   refuses it. In root's boot space only, the whole boot ELF range **`0x4000_0000` to `0x401F_FFFF` inclusive** is
+   reserved against `SYS_PT_MAP`, `SYS_FRAME_MAP`, `SYS_PT_UNMAP` and `SYS_FRAME_UNMAP` (link, map, unlink and unmap
+   alike): any call targeting root's boot space whose address lies in that range is refused, changing nothing. The
+   reservation is per space and applies only to root's boot space; other address spaces, including retyped
+   `AddressSpace` objects and any other boot spaces, are unaffected and may link, map, unlink and unmap in that range
+   normally. Root's writable mappings therefore start at **`0x4020_0000`**, in a fresh level-0 table it links itself
+   with `SYS_PT_MAP` (level 0) under the already-recorded boot level-1 table. The boot ELF's level-0 table is not
+   registered or exposed.
 
    **W^X is per mapping.** No mapping has write and execute together. Root loads code by mapping a frame
    `READ | WRITE` into its own space at `0x4020_0000` and above, writing it, unmapping that writable view (the kernel
@@ -98,9 +109,12 @@ The constraints are those already in force:
    executes, so instruction fetch observes the stores; the kernel does not inspect loaded code and does not issue
    `fence.i` on the loader's behalf. This trust is in the root loader, not an ambient kernel service.
 
-7. **Slot pressure is accepted.** With four other boot threads root has one free slot (slot 15) after slot 14 is
-   taken. That is enough: root can hand boot `Thread` capabilities on or delete transient capabilities between retypes.
-   No boot capability count is reduced and no slot is shifted in this ADR.
+7. **Slot pressure is accepted; root must delete unused boot capabilities to load a program.** With four other boot
+   threads root has one free slot (slot 15) after slot 14 is taken. Loading a program needs several free slots (a
+   frame, a page table, an address space and a thread at least), so root must delete the boot capabilities it does not
+   use (unused `Thread` and `Untyped` capabilities, and any other boot capability it does not need) to free slots
+   before loading a program. Deleting them is allowed; deleting the boot `AddressSpace` capability itself is governed
+   by point 5. No boot capability count is reduced and no slot is shifted in this ADR.
 
 8. **Scope is root's own boot address space only.** Other boot threads' address spaces are not given capabilities,
    are not registered in `MapState` in this ADR, and remain kernel-owned without a mapping capability. Giving them
@@ -151,16 +165,18 @@ mapping and thread configuration) already take an `AddressSpace` slot with `WRIT
 * The boot protocol changes only by adding slot 14 and redefining `a3` as stated; the implementation branch must
   update the boot protocol, address-space and thread specifications and the user ABI docs together with the code.
   Programs that relied on `a3` being `10 + a4` when `a4 < 4` still see that, and with `a4 = 4` must now see 15.
-* Slot 14 is permanently consumed at boot; with four other boot threads root has only slot 15 free. This is another
-  argument for CNodes later.
+* Slot 14 is permanently consumed at boot; with four other boot threads root has only slot 15 free. Root must delete
+  unused boot capabilities to get enough slots to load a program. This is another argument for CNodes later.
 * Root's boot space occupies one of the eight `MapState` spaces (seven remain for retyped spaces) and its boot level-1
   link occupies one of 32 table records (31 remain). The 128-mapping limit is unchanged. The 16-slot thread table,
   the thread table and the untyped/thread boot maxima are unchanged.
 * The capability model now has two lifetimes: retyped objects die with their last capability (ADR-0022 point 4), while
   kernel-owned boot spaces survive capability deletion and are freed only when no live thread runs in them, after all
   capabilities and records naming them are purged (ADR-0023 point 5). The purge is a bounded walk over the fixed
-  capability tables and `MapState` arrays; it must run before `destroy_user_space` so frames mapped by capabilities
-  are not returned twice and no mapping is left to leak.
+  capability tables and `MapState` arrays; cleanup removes capabilities and records only, and it must run before
+  `destroy_user_space` so frames and page tables made from untyped memory are not treated as kernel frames or returned
+  twice, no mapping is left to leak, and only the frames the kernel took to build the boot space are returned to the
+  kernel frame pool.
 * W^X remains a per-mapping rule, not a per-frame or per-physical-page rule: the same frame may be writable in root's
   view and executable in the new space after root unmaps the writable view. Correctness of the loaded code depends on
   the trusted root loader unmapping that view and running `fence.i`; this is recorded as an assumption, not a kernel
@@ -176,24 +192,36 @@ mapping and thread configuration) already take an `AddressSpace` slot with `WRIT
   kernel-created flag on root's boot level-1 link, a per-space reserved-range check on mapping calls, and a purge loop
   over the capability tables and `MapState`.
 * **Invariants to state and later prove.** `MapState::backed_by` gains the explicit kernel-created boot-table
-  exemption; the boot space's record and level-1 link persist while the boot space is kernel-owned regardless of its
-  capability's lifetime; mapping calls refuse the reserved `0x4000_0000` to `0x401F_FFFF` range and cannot unlink the
-  boot level-1 link; and before a boot space is freed, no capability in any table and no `MapState` mapping, table or
-  space record names it, and the frame accounting (`SPACE_COST`, the count returned by `destroy_user_space` matching
-  the boot ELF/stack frames) has no leak or double free. The purge and `MapState` cleanup loops terminate because each
-  round removes at least one fixed-table entry.
+  exemption; the boot space's record and its kernel-created level-1 link persist while the boot space is kernel-owned
+  regardless of its capability's lifetime, and `MapState::collect` must keep both without an `AddressSpace` or
+  `PageTable` capability naming them; mapping calls refuse the reserved `0x4000_0000` to `0x401F_FFFF` range **in
+  root's boot space only**, leaving other spaces unaffected; the boot level-1 link cannot be unlinked; and before a
+  boot space is freed, no capability in any table and no `MapState` mapping, table or space record names it, frames
+  and page tables from untyped memory are not returned to the kernel frame pool, and the frame accounting
+  (`SPACE_COST`, the count returned by `destroy_user_space` matching the frames the kernel took to build the boot
+  space) has no leak or double free. The purge and `MapState` cleanup loops terminate because each round removes at
+  least one fixed-table entry.
 * **Required testing for the later implementation phase.**
-  * (a) **Reserved boot range.** Host and kernel/user tests must show that `SYS_PT_MAP`, `SYS_FRAME_MAP`,
-    `SYS_PT_UNMAP` and `SYS_FRAME_UNMAP` are refused for addresses inside `0x4000_0000` to `0x401F_FFFF` (link, map,
-    unlink and unmap), changing nothing, leaving root's ELF/stack page tables and mappings intact, and that mapping
-    and unmapping at or above `0x4020_0000` through root's boot capability succeeds. Unlinking root's boot level-1
-    link must be impossible.
+  * (a) **Reserved boot range, root only.** Host and kernel/user tests must show that `SYS_PT_MAP`,
+    `SYS_FRAME_MAP`, `SYS_PT_UNMAP` and `SYS_FRAME_UNMAP` are refused for addresses inside `0x4000_0000` to
+    `0x401F_FFFF` (link, map, unlink and unmap) when targeting root's boot space, changing nothing, leaving root's
+    ELF/stack page tables and mappings intact, and that mapping and unmapping at or above `0x4020_0000` through root's
+    boot capability succeeds. Unlinking root's boot level-1 link must be impossible. A test must also show that
+    other spaces are unaffected: another `AddressSpace` (for example one made by retyping) can link, map, unmap and
+    unlink inside `0x4000_0000` to `0x401F_FFFF` normally.
   * (b) **Root exit and cleanup.** A test must end root (or free the boot space) while copied and transferred
     `AddressSpace` capabilities and user-mapped frames in the boot space exist, and check that no capability in any
-    thread's table and no `MapState` space, table or mapping record names the boot space, that every user-mapped frame
-    is returned exactly once, and that the `SPACE_COST`/frame-accounting check succeeds with no leaked or double-freed
-    frames. It must also check that the boot space is not freed while a live thread still runs in it, and that
-    deleting or revoking the boot-space capability alone is allowed and leaves the space and root running.
+    thread's table and no `MapState` space, table or mapping record names the boot space; that frames and page tables
+    made from `Untyped` memory are **not** returned to the kernel frame pool (and remain governed by their untyped
+    memory, frame and page-table capabilities); that only the frames the kernel took to build the boot space are
+    returned to the kernel frame pool, exactly once; and that the `SPACE_COST`/frame-accounting check succeeds with no
+    leaked or double-freed kernel frames. It must also check that the boot space is not freed while a live thread
+    still runs in it, and that deleting or revoking the boot-space capability alone is allowed and leaves the space
+    and root running.
+  * (c) **Deleting capabilities keeps root's program.** A test must delete capabilities (including the boot
+    `AddressSpace` capability and derived copies) and check that `MapState::collect` keeps both the boot space and its
+    kernel-created level-1 table without a capability, that root's ELF/stack mappings are not unmapped, and that root
+    continues executing its program.
 * **W^X and the trusted loader.** The per-mapping W^X check stays as ADR-0022 states; the loader assumption that the
   root loader unmaps its writable view and runs `fence.i` is a user-space obligation recorded here, not something the
   kernel proves. No new `unsafe` or HAL assumption is added.
