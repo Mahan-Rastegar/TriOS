@@ -276,6 +276,40 @@ pub fn unmap<M: PhysMem>(mem: &mut M, root: u64, va: u64) -> Result<(u64, PageSi
     Err(MapError::NotMapped)
 }
 
+/// Where the entry that points at the table of `level` (1 or 0) for `va` is: in the root table, or
+/// in the level-1 table linked there.
+fn table_slot<M: PhysMem>(mem: &M, root: u64, va: u64, level: u32) -> Option<u64> {
+    let top = pte_addr(root, va, 2);
+    if level == 1 {
+        return Some(top);
+    }
+    let pte = mem.read_u64(top);
+    (pte & PTE_V != 0 && !is_leaf(pte)).then(|| pte_addr(pte_pa(pte), va, 1))
+}
+
+/// Point the entry for `va` at the page table at `table` (`level` 1 or 0). Returns `false` if the
+/// entry's own table is missing or the entry is in use.
+pub fn link_table<M: PhysMem>(mem: &mut M, root: u64, va: u64, level: u32, table: u64) -> bool {
+    match table_slot(mem, root, va, level) {
+        Some(addr) if mem.read_u64(addr) & PTE_V == 0 => {
+            mem.write_u64(addr, make_pte(table, PTE_V));
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Clear the entry that `link_table` wrote.
+pub fn unlink_table<M: PhysMem>(mem: &mut M, root: u64, va: u64, level: u32) -> bool {
+    match table_slot(mem, root, va, level) {
+        Some(addr) => {
+            mem.write_u64(addr, 0);
+            true
+        }
+        None => false,
+    }
+}
+
 /// Software page walk: the physical address `va` maps to, and the permissions, if any.
 pub fn translate<M: PhysMem>(mem: &M, root: u64, va: u64) -> Option<(u64, Perm)> {
     if !is_canonical(va) {
@@ -311,6 +345,27 @@ mod tests {
         fa.init(RAM, nframes * PAGE_SIZE).unwrap();
         let root = new_root(&mut mem, &mut *fa).unwrap();
         (mem, fa, root)
+    }
+
+    #[test]
+    fn tables_are_linked_level_by_level_and_only_into_free_entries() {
+        let mut mem = SimMem::default();
+        let (root, l1, l0, va) = (RAM, RAM + PAGE_SIZE, RAM + 2 * PAGE_SIZE, 0x4020_0000);
+        assert!(
+            !link_table(&mut mem, root, va, 0, l0),
+            "no level-1 table yet"
+        );
+        assert!(!unlink_table(&mut mem, root, va, 0));
+        assert!(link_table(&mut mem, root, va, 1, l1));
+        assert!(!link_table(&mut mem, root, va, 1, l0), "entry in use");
+        assert!(link_table(&mut mem, root, va, 0, l0));
+        assert!(!link_table(&mut mem, root, va, 0, l1), "entry in use");
+        assert_eq!(mem.read_u64(l1 + 8), make_pte(l0, PTE_V));
+        assert_eq!(translate(&mem, root, va), None);
+        assert!(unlink_table(&mut mem, root, va, 0));
+        assert_eq!(mem.read_u64(l1 + 8), 0);
+        assert!(unlink_table(&mut mem, root, va, 1));
+        assert_eq!(mem.read_u64(root + 8), 0);
     }
 
     #[test]

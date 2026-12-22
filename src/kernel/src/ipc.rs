@@ -491,6 +491,7 @@ impl KernelState {
     /// Remove every endpoint to which no capability is left, and release the threads that were
     /// waiting at it with an error. Called whenever capabilities can have disappeared.
     pub(crate) fn collect_endpoints(&mut self) {
+        self.maps.collect(&self.caps);
         for ep in 0..MAX_ENDPOINTS {
             if !self.endpoints.is_used(ep)
                 || self

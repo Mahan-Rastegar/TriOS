@@ -33,6 +33,10 @@
 #define SYS_SET_FAULT_HANDLER 22 /* a0 = thread slot (WRITE), a1 = endpoint slot (WRITE) or all ones to remove */
 #define SYS_IRQ_GET    23 /* a0 = IrqControl slot (WRITE), a1 = irq number, a2 = empty slot for the new Irq capability */
 #define SYS_CAP_GIVE   24 /* a0 = Thread slot (GRANT), a1 = source slot, a2 = empty slot in that thread, a3 = rights to keep */
+#define SYS_PT_MAP      25 /* a0 = PageTable slot, a1 = AddressSpace slot, a2 = address, a3 = level (1 or 0) */
+#define SYS_FRAME_MAP   26 /* a0 = Frame slot, a1 = AddressSpace slot, a2 = address, a3 = rights (1 R, 2 W, 4 X) */
+#define SYS_FRAME_UNMAP 27 /* a0 = AddressSpace slot, a1 = address of the page */
+#define SYS_PT_UNMAP    28 /* a0 = AddressSpace slot, a1 = address, a2 = level (1 or 0) */
 
 /* Fault messages: the handler receives label FAULT_USER_EXCEPTION, words scause, sepc, stval, 0,
  * and the badge of the endpoint capability it was set with. It answers with label 0 to resume the
@@ -59,5 +63,8 @@
 #define ERR_NO_REPLY      7   /* SYS_REPLY with no caller waiting for this thread */
 #define ERR_IPC_CANCELED  8   /* the peer died or the endpoint was destroyed      */
 #define ERR_NO_TRANSFER   9   /* the message arrived, the capability with it did not */
+#define ERR_MAPPED        10  /* the address or the table is already in use       */
+#define ERR_NOT_MAPPED    11  /* nothing is mapped there                          */
+#define ERR_NO_TABLE      12  /* a page table on the way has not been linked      */
 
 #endif

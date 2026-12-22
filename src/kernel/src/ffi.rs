@@ -8,6 +8,7 @@ use crate::dtb::{self, DtbError, DtbMemory, MAX_RAM_RANGES, MAX_RESERVED_RANGES}
 use crate::elf;
 use crate::frames::{FrameAllocator, PAGE_SIZE};
 use crate::layout::{self, ImageLayout, MmioRegion};
+use crate::mapping;
 use crate::meminit::{self, FallbackReason, MemoryPlan, Source, FALLBACK_REGION};
 use crate::regions::Range;
 use crate::sched::{
@@ -444,6 +445,12 @@ pub extern "C" fn rust_kernel_handle_trap(
     let (action, event) = unsafe { kernel().handle_trap_with_irq(scause, stval, irq, irq_data) };
 
     report(event);
+    // Capabilities may have gone in this trap; take what they held out of the page tables before
+    // user code runs again.
+    // SAFETY: as above.
+    while let Some(removal) = unsafe { kernel().maps.take_removal() } {
+        report(removal);
+    }
 
     // In the test build, a broken scheduler invariant is a failed test.
     #[cfg(feature = "ktest")]
@@ -515,6 +522,16 @@ fn report(event: Event) {
             // lie in usable RAM, which the kernel maps read-write at its own address (ADR-0010, ADR-0011).
             // No kernel object lives there: the plan removed the image, the pool and the device tree.
             unsafe { core::ptr::write_bytes(base as *mut u8, 0, len as usize) };
+        }
+        Event::InitSpace { .. }
+        | Event::LinkTable { .. }
+        | Event::UnlinkTable { .. }
+        | Event::MapPage { .. }
+        | Event::UnmapPage { .. } => {
+            // SAFETY: the core takes every table and page from untyped memory, which lies in RAM
+            // that the kernel maps at its own address; KERNEL_ROOT was written once at boot.
+            let done = mapping::apply(&mut IdentityMem, unsafe { KERNEL_ROOT }, event);
+            assert!(done, "page tables disagree with the kernel's record");
         }
         Event::PutChar(byte) => console::putc(byte),
         Event::KtestDone { code, dead_mask } => ktest_done(code, dead_mask),

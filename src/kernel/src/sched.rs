@@ -8,6 +8,7 @@
 
 use crate::caps::{frame_base, frame_object, Cap, CapError, CapSpace, ObjectType, Rights, CSLOTS};
 use crate::ipc::{EndpointTable, ENDPOINT_BITS};
+use crate::mapping::MapState;
 use crate::notify::{IrqTable, NotificationTable, NOTIFICATION_BITS};
 use crate::untyped::{RetypeError, UntypedObjects, UntypedTable};
 
@@ -70,6 +71,34 @@ pub enum Event {
     ZeroMemory {
         base: u64,
         len: u64,
+    },
+    /// A new address space: zero its root table and copy the kernel's entries into it.
+    InitSpace {
+        root: u64,
+    },
+    /// Point an entry of `root`'s tables at the page table `table` (ADR-0022).
+    LinkTable {
+        root: u64,
+        va: u64,
+        level: u8,
+        table: u64,
+    },
+    UnlinkTable {
+        root: u64,
+        va: u64,
+        level: u8,
+    },
+    /// Write the entry for a page (`perm` as in `SYS_FRAME_MAP`).
+    MapPage {
+        root: u64,
+        va: u64,
+        pa: u64,
+        size: u64,
+        perm: u64,
+    },
+    UnmapPage {
+        root: u64,
+        va: u64,
     },
     /// A thread called `SYS_EXIT`.
     ThreadExited {
@@ -181,6 +210,10 @@ pub const SYS_IRQ_ACK: u64 = 21;
 pub const SYS_SET_FAULT_HANDLER: u64 = 22;
 pub const SYS_IRQ_GET: u64 = 23;
 pub const SYS_CAP_GIVE: u64 = 24;
+pub const SYS_PT_MAP: u64 = 25;
+pub const SYS_FRAME_MAP: u64 = 26;
+pub const SYS_FRAME_UNMAP: u64 = 27;
+pub const SYS_PT_UNMAP: u64 = 28;
 /// Only exists when built with the `ktest` feature; otherwise it is `ERR_NOSYS`.
 pub const SYS_KTEST_DONE: u64 = 63;
 
@@ -349,7 +382,10 @@ fn cap_call(
                 if c.kind == ObjectType::Untyped
                     && !has_live_children(caps, untyped, endpoints, notifications, c.object)
                 {
-                    if let Ok(idx) = usize::try_from(c.object) {
+                    let range = usize::try_from(c.object)
+                        .ok()
+                        .and_then(|i| untyped.get(i).map(|r| (i, r)));
+                    if let Some((idx, _)) = range {
                         untyped.reset(idx);
                     }
                 }
@@ -406,6 +442,7 @@ fn has_live_children(
     let hi = lo + (1u64 << bits);
     caps.any(|c| match c.kind {
         ObjectType::Frame => (lo..hi).contains(&frame_base(c.object)),
+        ObjectType::PageTable | ObjectType::AddressSpace => (lo..hi).contains(&c.object),
         ObjectType::Endpoint => usize::try_from(c.object)
             .ok()
             .and_then(|i| endpoints.base(i))
@@ -434,6 +471,7 @@ fn retype_call(
     untyped: &mut UntypedObjects,
     endpoints: &mut EndpointTable,
     notifications: &mut NotificationTable,
+    maps: &mut MapState,
     me: usize,
     a: [u64; 4],
 ) -> (u64, u64, Option<(u64, u64)>) {
@@ -539,6 +577,41 @@ fn retype_call(
                 Err(e) => return (fail(e), 0, None),
             }
         }
+        8 | 9 => {
+            if bits != 12 {
+                return BAD;
+            }
+            let space = a[1] == 9;
+            let free = if space {
+                maps.has_free_space()
+            } else {
+                maps.has_free_table()
+            };
+            if !free {
+                return (ERR_NO_MEMORY, 0, None);
+            }
+            match untyped.alloc(idx, bits) {
+                Ok(base) => {
+                    let kind = if space {
+                        maps.add_space(base);
+                        ObjectType::AddressSpace
+                    } else {
+                        maps.add_table(base);
+                        ObjectType::PageTable
+                    };
+                    (
+                        Cap {
+                            kind,
+                            object: base,
+                            rights: Rights::ALL,
+                            badge: 0,
+                        },
+                        Some((base, 1u64 << bits)),
+                    )
+                }
+                Err(e) => return (fail(e), 0, None),
+            }
+        }
         _ => return BAD,
     };
     // The destination was checked to be empty and the source to be an untyped capability, so
@@ -587,6 +660,8 @@ pub struct KernelState {
     /// The notifications and the interrupts bound to them (ADR-0018).
     pub notifications: NotificationTable,
     pub irqs: IrqTable,
+    /// Address spaces made from untyped memory and what is mapped in them (ADR-0022).
+    pub maps: MapState,
     /// Interrupts to enable and to disable in the PLIC, handed to the HAL by the next trap return.
     pub(crate) irq_enable_mask: u32,
     pub(crate) irq_disable_mask: u32,
@@ -613,6 +688,7 @@ impl KernelState {
             untyped: UntypedObjects::new(),
             endpoints: EndpointTable::new(),
             notifications: NotificationTable::new(),
+            maps: MapState::new(),
             irqs: IrqTable::new(),
             irq_enable_mask: 0,
             irq_disable_mask: 0,
@@ -949,6 +1025,8 @@ impl KernelState {
             //    and a thread waits at an endpoint only if the endpoint exists.
             && self.ipc_invariant_holds()
             && self.notify_invariant_holds()
+            && self.maps.invariant_holds()
+            && self.maps.backed_by(&self.caps)
     }
 
     /// Execute the system call that the current thread just made.
@@ -969,6 +1047,9 @@ impl KernelState {
         }
         if number == SYS_CAP_GIVE {
             return self.give_syscall();
+        }
+        if (SYS_PT_MAP..=SYS_PT_UNMAP).contains(&number) {
+            return self.map_syscall(number);
         }
         if number == SYS_SET_FAULT_HANDLER {
             return self.fault_syscall();
@@ -1034,11 +1115,16 @@ impl KernelState {
                     &mut self.untyped,
                     &mut self.endpoints,
                     &mut self.notifications,
+                    &mut self.maps,
                     me,
                     [x[10], x[11], x[12], x[13]],
                 );
                 if let Some((base, len)) = zero {
-                    event = Event::ZeroMemory { base, len };
+                    event = if x[11] == 9 {
+                        Event::InitSpace { root: base }
+                    } else {
+                        Event::ZeroMemory { base, len }
+                    };
                 }
                 (e, v)
             }
@@ -1181,7 +1267,17 @@ impl KernelState {
             next_satp,
             next_timer_cmp,
             next_thread_idx,
-            flush_tlb: 0,
+            // A change to a page table must not be hidden by a translation the hart has cached.
+            flush_tlb: u8::from(
+                self.maps.has_removals()
+                    || matches!(
+                        event,
+                        Event::LinkTable { .. }
+                            | Event::UnlinkTable { .. }
+                            | Event::MapPage { .. }
+                            | Event::UnmapPage { .. }
+                    ),
+            ),
             ack_external_irq,
             irq_enable_mask: core::mem::take(&mut self.irq_enable_mask),
             irq_disable_mask: core::mem::take(&mut self.irq_disable_mask),
@@ -1398,7 +1494,7 @@ mod tests {
 
     #[test]
     fn unknown_syscalls_fail_with_nosys_and_zero_value() {
-        for number in [0, 25, 62, 64, 65, 999, u64::MAX] {
+        for number in [0, 29, 62, 64, 65, 999, u64::MAX] {
             let mut k = kernel();
             let (_, out) = ecall(&mut k, number, 7);
             assert_eq!(out, Event::None, "syscall {number}");
@@ -1449,6 +1545,8 @@ mod tests {
             SYS_GETTID,
             SYS_IRQ_GET,
             SYS_CAP_GIVE,
+            SYS_PT_MAP,
+            SYS_FRAME_UNMAP,
             999,
         ] {
             let mut k = kernel();
@@ -2055,6 +2153,10 @@ mod tests {
         assert_eq!(defined("SYS_SET_FAULT_HANDLER"), SYS_SET_FAULT_HANDLER);
         assert_eq!(defined("SYS_IRQ_GET"), SYS_IRQ_GET);
         assert_eq!(defined("SYS_CAP_GIVE"), SYS_CAP_GIVE);
+        assert_eq!(defined("SYS_PT_MAP"), SYS_PT_MAP);
+        assert_eq!(defined("SYS_FRAME_MAP"), SYS_FRAME_MAP);
+        assert_eq!(defined("SYS_FRAME_UNMAP"), SYS_FRAME_UNMAP);
+        assert_eq!(defined("SYS_PT_UNMAP"), SYS_PT_UNMAP);
         assert_eq!(defined("FAULT_USER_EXCEPTION"), FAULT_USER_EXCEPTION);
         assert_eq!(defined("SYS_SEND"), SYS_SEND);
         assert_eq!(defined("SYS_RECV"), SYS_RECV);

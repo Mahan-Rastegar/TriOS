@@ -31,6 +31,10 @@ pub enum ObjectType {
     Irq = 6,
     /// The right to make `Irq` capabilities (`SYS_IRQ_GET`); one exists, held by the root task.
     IrqControl = 7,
+    /// A page table, not yet or already linked into an address space (ADR-0022).
+    PageTable = 8,
+    /// The root table of an address space (ADR-0022).
+    AddressSpace = 9,
 }
 
 impl ObjectType {
@@ -139,6 +143,16 @@ impl CapSpace {
         } else {
             Err(CapError::OutOfRange)
         }
+    }
+
+    /// A number for a slot that stays valid as a reference to the slot (not to what is in it).
+    pub fn index_of(space: usize, slot: usize) -> Option<u16> {
+        Self::index(space, slot).ok().map(|i| i as u16)
+    }
+
+    /// The capability in the slot numbered `index` by `index_of`.
+    pub fn at(&self, index: u16) -> Option<Cap> {
+        self.slots.get(usize::from(index)).and_then(|s| s.cap)
     }
 
     /// The capability in a slot.
@@ -379,6 +393,8 @@ impl CapSpace {
                         | ObjectType::Untyped
                         | ObjectType::Endpoint
                         | ObjectType::Notification
+                        | ObjectType::PageTable
+                        | ObjectType::AddressSpace
                 )
                 && cap.badge == 0;
             // An interrupt capability is made from the interrupt control capability.

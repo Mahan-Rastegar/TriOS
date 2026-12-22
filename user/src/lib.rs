@@ -30,6 +30,10 @@ pub const SYS_IRQ_ACK: usize = 21;
 pub const SYS_SET_FAULT_HANDLER: usize = 22;
 pub const SYS_IRQ_GET: usize = 23;
 pub const SYS_CAP_GIVE: usize = 24;
+pub const SYS_PT_MAP: usize = 25;
+pub const SYS_FRAME_MAP: usize = 26;
+pub const SYS_FRAME_UNMAP: usize = 27;
+pub const SYS_PT_UNMAP: usize = 28;
 /// Label of a fault message; words are `scause`, `sepc`, `stval`, 0.
 pub const FAULT_USER_EXCEPTION: usize = 1;
 /// Reply label that resumes the faulted thread; any other label ends it.
@@ -44,6 +48,9 @@ pub const ERR_NO_RIGHT: usize = 6;
 pub const ERR_NO_REPLY: usize = 7;
 pub const ERR_IPC_CANCELED: usize = 8;
 pub const ERR_NO_TRANSFER: usize = 9;
+pub const ERR_MAPPED: usize = 10;
+pub const ERR_NOT_MAPPED: usize = 11;
+pub const ERR_NO_TABLE: usize = 12;
 /// In `a6`: no capability to send, or no slot to receive one in.
 pub const NO_SLOT: usize = usize::MAX;
 
@@ -103,6 +110,10 @@ pub fn cap_revoke(slot: usize) -> usize {
 pub const KIND_UNTYPED: usize = 1;
 pub const KIND_FRAME: usize = 2;
 pub const KIND_ENDPOINT: usize = 4;
+/// A page table (2^12 bytes).
+pub const KIND_PAGE_TABLE: usize = 8;
+/// An address space: its root page table (2^12 bytes).
+pub const KIND_ADDRESS_SPACE: usize = 9;
 /// Object type of the capability that allows `irq_get`.
 pub const KIND_IRQ_CONTROL: usize = 7;
 
@@ -120,6 +131,34 @@ pub const BOOT_THREAD_MAX: usize = 4;
 /// a power of two, `dst` an empty slot. Returns the error code (0 on success).
 pub fn untyped_retype(ut: usize, kind: usize, bits: usize, dst: usize) -> usize {
     syscall4(SYS_UNTYPED_RETYPE, [ut, kind, bits, dst]).0
+}
+
+/// Access rights of a mapping, for `frame_map`. `MAP_R` is required; `MAP_W` and `MAP_X` never together.
+pub const MAP_R: usize = 1;
+pub const MAP_W: usize = 2;
+pub const MAP_X: usize = 4;
+/// The part of an address space that user programs can map (1 GiB).
+pub const USER_BASE: usize = 0x4000_0000;
+
+/// Link the page table in slot `table` into the address space in slot `space` at `va`. Level 1 is
+/// the table for the whole user part (`va` = `USER_BASE`); level 0 covers 2 MiB.
+pub fn pt_map(table: usize, space: usize, va: usize, level: usize) -> usize {
+    syscall4(SYS_PT_MAP, [table, space, va, level]).0
+}
+
+/// Map the frame in slot `frame` at `va` in the address space in slot `space`.
+pub fn frame_map(frame: usize, space: usize, va: usize, perm: usize) -> usize {
+    syscall4(SYS_FRAME_MAP, [frame, space, va, perm]).0
+}
+
+/// Remove the page that starts at `va`.
+pub fn frame_unmap(space: usize, va: usize) -> usize {
+    syscall4(SYS_FRAME_UNMAP, [space, va, 0, 0]).0
+}
+
+/// Remove the empty page table of `level` that covers `va`.
+pub fn pt_unmap(space: usize, va: usize, level: usize) -> usize {
+    syscall4(SYS_PT_UNMAP, [space, va, level, 0]).0
 }
 
 /// A message: a label and four words. The receiver also learns the badge of the capability the

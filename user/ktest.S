@@ -33,6 +33,17 @@
  */
 #include <trios_abi.h>
 
+/* A system call with four arguments, and the error it must answer with (a1 is then 0). */
+.macro CALL n, error, number, arg0, arg1=0, arg2=0, arg3=0
+    li      a7, \number
+    li      a0, \arg0
+    li      a1, \arg1
+    li      a2, \arg2
+    li      a3, \arg3
+    ecall
+    EXPECT_RESULT \n, \error, 0
+.endm
+
 .text
 /* The ELF needs an entry point; the kernel starts each test thread at its own symbol (see
  * user/ktest.entries), so this one only has to be valid code. */
@@ -140,6 +151,35 @@ user_ktest_check:
     EXPECT_RESULT 7, ERR_OK, 0
     addi    s4, s4, -1
     bnez    s4, 4b
+
+    /*
+     * 8-23: address spaces and mapping (ADR-0022) on the real page tables. This thread is the root
+     * task: slot 1 is its largest untyped block, slots 7 and 8 its two smallest (given up here to
+     * make room), slots 14 and 15 are free. Kinds: 2 frame, 8 page table, 9 address space.
+     * Nothing runs in the space; a write the kernel's record does not allow stops the kernel.
+     */
+    li      a7, SYS_CAP_DELETE
+    li      a0, 7
+    ecall
+    li      a7, SYS_CAP_DELETE
+    li      a0, 8
+    ecall
+    CALL 8,  ERR_OK,         SYS_UNTYPED_RETYPE, 1, 9, 12, 14      /* address space */
+    CALL 9,  ERR_OK,         SYS_UNTYPED_RETYPE, 1, 8, 12, 7       /* level-1 table */
+    CALL 10, ERR_OK,         SYS_PT_MAP,    7, 14, 0x40000000, 1
+    CALL 11, ERR_OK,         SYS_UNTYPED_RETYPE, 1, 8, 12, 8       /* level-0 table */
+    CALL 12, ERR_OK,         SYS_PT_MAP,    8, 14, 0x40000000, 0
+    CALL 13, ERR_OK,         SYS_UNTYPED_RETYPE, 1, 2, 12, 15      /* frame */
+    CALL 14, ERR_OK,         SYS_FRAME_MAP, 15, 14, 0x40003000, 3  /* read, write */
+    CALL 15, ERR_MAPPED,     SYS_FRAME_MAP, 15, 14, 0x40003000, 1
+    CALL 16, ERR_OK,         SYS_FRAME_UNMAP, 14, 0x40003000
+    CALL 17, ERR_OK,         SYS_FRAME_MAP, 15, 14, 0x40003000, 1
+    CALL 18, ERR_OK,         SYS_CAP_DELETE, 15                    /* takes the page with it */
+    CALL 19, ERR_NOT_MAPPED, SYS_FRAME_UNMAP, 14, 0x40003000
+    CALL 20, ERR_OK,         SYS_CAP_DELETE, 8                     /* takes the table with it */
+    CALL 21, ERR_NOT_MAPPED, SYS_PT_UNMAP,  14, 0x40000000, 0
+    CALL 22, ERR_OK,         SYS_PT_UNMAP,  14, 0x40000000, 1
+    CALL 23, ERR_OK,         SYS_CAP_REVOKE, 1                     /* gives the memory back */
 
     /* all checks passed */
     li      a7, SYS_KTEST_DONE

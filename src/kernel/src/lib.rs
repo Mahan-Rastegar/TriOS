@@ -17,6 +17,7 @@ pub mod ffi;
 pub mod frames;
 pub mod ipc;
 pub mod layout;
+pub mod mapping;
 pub mod meminit;
 pub mod notify;
 pub mod regions;
