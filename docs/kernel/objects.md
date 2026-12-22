@@ -63,8 +63,8 @@ larger than `memsz`, no segment is writable and executable, the entry lies in an
 
 ## Events (`sched::Event`)
 
-What the core reports to the HAL for printing: `PutChar`, `ThreadExited`, `ThreadKilled`, `UartInput`, `KtestDone`.
-They carry data and have no effect on state.
+What the core asks the HAL side to do: print (`PutChar`, `ThreadExited`, `ThreadKilled`, `UartInput`, `KtestDone`), zero
+memory, and write page tables (`InitSpace`, `LinkTable`, `UnlinkTable`, `MapPage`, `UnmapPage`).
 
 ## Capability slot and table (`caps::CapSpace`)
 
@@ -95,10 +95,17 @@ capability's `object` is the index. `IrqTable` records, for each PLIC source 1 t
 bound to and whether it is masked until acknowledged. Specification: [Notifications and interrupts](../spec/notifications.md),
 ADR-0018.
 
+## Address-space records (`mapping::MapState`)
+
+Up to 8 address spaces, 32 page tables (each with the place it is linked, if any), 128 mappings (space, address, frame,
+size, access, and the capability slot that made it) and the queue of page-table writes still to be done. Rules: a mapping
+has its tables linked, pages do not overlap, and every record has its capability. Specification:
+[Address spaces and mapping](../spec/address-spaces.md), ADR-0022. Checked by `MapState::invariant_holds` and
+`MapState::backed_by` in the random tests, which also compare the real page tables with the record.
+
 ## What is missing
 
-Retyping to threads and other objects, mapping frames, CNodes if the flat table is outgrown,
-and CNodes if the flat table is outgrown. This page grows one section per object when they exist.
+Retyping to threads, and CNodes if the flat table is outgrown. This page grows one section per object when they exist.
 
 ## The root task's capabilities
 

@@ -42,11 +42,13 @@ nav = [
     "adr/0019-fault-forwarding.md",
     "adr/0020-root-task-boot-capabilities.md",
     "adr/0021-giving-capabilities-to-boot-threads.md",
+    "adr/0022-address-spaces-page-tables-and-mapping.md",
   ] },
   { "Specification" = [
     "spec/index.md",
     "spec/syscall-abi.md",
     "spec/capabilities.md",
+    "spec/address-spaces.md",
     "spec/ipc.md",
     "spec/notifications.md",
     "spec/faults.md",
@@ -90,6 +92,9 @@ nav = [
     "devlog/2026-12-11-phase-1.md",
     "devlog/2026-12-12-phase-2.md",
     "devlog/2026-12-15-hardening.md",
+    "devlog/2026-12-18-phase-3.md",
+    "devlog/2026-12-19-phase-4-capabilities.md",
+    "devlog/2026-12-22-phase-4-mapping.md",
   ] },
   { "Research" = [
     "research/index.md",

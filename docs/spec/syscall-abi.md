@@ -36,6 +36,9 @@ against zero and the same shape serves every call (see [ADR-0007](../adr/0007-sy
 | 7 | `ERR_NO_REPLY` | `SYS_REPLY` with no caller waiting for this thread |
 | 8 | `ERR_IPC_CANCELED` | the peer died, or the endpoint was destroyed, while this thread waited |
 | 9 | `ERR_NO_TRANSFER` | the message arrived but the capability sent with it did not (see [Endpoint IPC](ipc.md)) |
+| 10 | `ERR_MAPPED` | a page table or page is already there, or the table is not empty (see [Address spaces](address-spaces.md)) |
+| 11 | `ERR_NOT_MAPPED` | nothing is mapped or linked at that place |
+| 12 | `ERR_NO_TABLE` | a page table that the call needs is not linked |
 
 New codes are appended; existing values never change.
 
@@ -77,6 +80,10 @@ Any number that is not assigned returns `ERR_NOSYS`; the calling thread keeps ru
 | 22 | `SYS_SET_FAULT_HANDLER` | `a0` thread slot, `a1` endpoint slot or all ones | 0 | send a thread's faults to an endpoint |
 | 23 | `SYS_IRQ_GET` | `a0` interrupt control slot, `a1` interrupt number, `a2` empty slot | 0 | make an interrupt capability |
 | 24 | `SYS_CAP_GIVE` | `a0` thread slot, `a1` source slot, `a2` empty slot in that thread, `a3` rights to keep | 0 | copy a capability into another thread's table |
+| 25 | `SYS_PT_MAP` | `a0` page table slot, `a1` address space slot, `a2` address, `a3` level | 0 | link a page table into an address space |
+| 26 | `SYS_FRAME_MAP` | `a0` frame slot, `a1` address space slot, `a2` address, `a3` access bits | 0 | map a frame |
+| 27 | `SYS_FRAME_UNMAP` | `a0` address space slot, `a1` address | 0 | remove a page |
+| 28 | `SYS_PT_UNMAP` | `a0` address space slot, `a1` address, `a2` level | 0 | remove an empty page table |
 
 Calls 6 to 11 are specified in [Capabilities](capabilities.md). They use arguments `a0` to `a3`, and still change
 only `a0` and `a1`.
@@ -84,6 +91,8 @@ only `a0` and `a1`.
 Call 22 is specified in [Fault forwarding](faults.md); it changes only `a0` and `a1`.
 
 Call 24 is specified in [Capabilities](capabilities.md#handing-a-capability-to-another-thread-t49-adr-0021); it changes only `a0` and `a1`.
+
+Calls 25 to 28 are specified in [Address spaces and mapping](address-spaces.md); they change only `a0` and `a1`.
 
 Call 23 is specified in [Capabilities](capabilities.md#the-root-task-and-its-boot-capabilities-t48-adr-0020); it changes only `a0` and `a1`.
 

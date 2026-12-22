@@ -9,7 +9,7 @@ A capability is a kernel-held record `(kind, object, rights, badge)`:
 
 | Field | Meaning |
 |---|---|
-| `kind` | what sort of object: `Untyped` 1, `Frame` 2, `Thread` 3, `Endpoint` 4, `Notification` 5, `Irq` 6, `IrqControl` 7 |
+| `kind` | what sort of object: `Untyped` 1, `Frame` 2, `Thread` 3, `Endpoint` 4, `Notification` 5, `Irq` 6, `IrqControl` 7, `PageTable` 8, `AddressSpace` 9 |
 | `object` | which one (a thread index, an endpoint number, ...) |
 | `rights` | a set of `READ` (1), `WRITE` (2), `GRANT` (4), `GRANT_REPLY` (8) |
 | `badge` | 0 or a word that identifies the capability to the receiver of a message; endpoint and notification capabilities only |
@@ -45,12 +45,13 @@ An `Untyped` capability's `object` is an index into the kernel's table of untype
 of two, and how much has been handed out, the *watermark*). A `Frame` capability's `object` is the physical address of the
 frame with its size in the low 12 bits (`base | bits`).
 
-`SYS_UNTYPED_RETYPE` (11): `a0` = slot of an untyped capability that has the `WRITE` right; `a1` = kind (1 untyped, 2 frame, 4 endpoint, 5 notification);
+`SYS_UNTYPED_RETYPE` (11): `a0` = slot of an untyped capability that has the `WRITE` right; `a1` = kind (1 untyped, 2 frame, 4 endpoint, 5 notification, 8 page table, 9 address space);
 `a2` = size as a power of two (frames: 12 or 21; untyped: 12 up to one less than the parent's); `a3` = an empty slot.
 
 * An endpoint (kind 4) or a notification (kind 5) has size 2^4 bytes (`a2` = 4) and all rights; see [Endpoint IPC](ipc.md) and
   [Notifications and interrupts](notifications.md). `Irq` capabilities cannot be retyped: the root task makes them with `SYS_IRQ_GET` (below).
   Their memory counts as in use while any capability to the object exists.
+* A page table (8) or an address space (9) has size 2^12; see [Address spaces and mapping](address-spaces.md).
 * The new capability is a child of the untyped one and has its rights (frames: at most read and write).
 * The memory comes from the watermark, aligned to its size. If it does not fit, `ERR_NO_MEMORY`, and nothing changes.
 * A frame is zeroed before the thread runs again.
@@ -89,7 +90,7 @@ A failed call changes nothing.
 ## Not specified yet
 
 * What an `Endpoint` capability allows, and how a capability travels in a message (one copy, needs `GRANT`; ADR-0017), is in [Endpoint IPC](ipc.md).
-* Creating threads and notifications from untyped memory (T4.6), and mapping frames (a later task).
+* Creating threads from untyped memory. Mapping frames is in [Address spaces and mapping](address-spaces.md).
 
 ## The root task and its boot capabilities (T4.8, ADR-0020)
 
