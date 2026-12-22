@@ -34,6 +34,8 @@ pub const SYS_PT_MAP: usize = 25;
 pub const SYS_FRAME_MAP: usize = 26;
 pub const SYS_FRAME_UNMAP: usize = 27;
 pub const SYS_PT_UNMAP: usize = 28;
+pub const SYS_THREAD_CONFIGURE: usize = 29;
+pub const SYS_THREAD_RESUME: usize = 30;
 /// Label of a fault message; words are `scause`, `sepc`, `stval`, 0.
 pub const FAULT_USER_EXCEPTION: usize = 1;
 /// Reply label that resumes the faulted thread; any other label ends it.
@@ -159,6 +161,22 @@ pub fn frame_unmap(space: usize, va: usize) -> usize {
 /// Remove the empty page table of `level` that covers `va`.
 pub fn pt_unmap(space: usize, va: usize, level: usize) -> usize {
     syscall4(SYS_PT_UNMAP, [space, va, level, 0]).0
+}
+
+/// A thread (`untyped_retype` with size bits 10), stopped until configured and resumed.
+pub const KIND_THREAD: usize = 3;
+/// In `thread_configure`: run in the caller's own address space.
+pub const OWN_SPACE: usize = usize::MAX;
+
+/// Say where the stopped thread in slot `thread` starts: its address space (a slot, or
+/// `OWN_SPACE`), first instruction and stack pointer.
+pub fn thread_configure(thread: usize, space: usize, pc: usize, sp: usize) -> usize {
+    syscall4(SYS_THREAD_CONFIGURE, [thread, space, pc, sp]).0
+}
+
+/// Start a configured thread.
+pub fn thread_resume(thread: usize) -> usize {
+    syscall(SYS_THREAD_RESUME, thread).0
 }
 
 /// A message: a label and four words. The receiver also learns the badge of the capability the

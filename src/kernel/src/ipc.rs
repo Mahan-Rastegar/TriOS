@@ -470,6 +470,13 @@ impl KernelState {
     /// A thread has died or been killed: it holds no capabilities, nobody waits for its reply, and
     /// endpoints that nothing refers to any more are gone.
     pub(crate) fn release_thread(&mut self, tid: usize) {
+        self.empty_thread(tid);
+        self.collect_endpoints();
+    }
+
+    /// The part of `release_thread` that concerns the thread itself: its capabilities and the
+    /// threads that wait for it.
+    pub(crate) fn empty_thread(&mut self, tid: usize) {
         self.caps.clear_space(tid);
         self.abandon_reply(tid);
         // Nobody is to answer a dead thread: a server's reply to it would go nowhere.
@@ -485,13 +492,12 @@ impl KernelState {
                 self.wake_with_error(i, ERR_IPC_CANCELED);
             }
         }
-        self.collect_endpoints();
     }
 
     /// Remove every endpoint to which no capability is left, and release the threads that were
     /// waiting at it with an error. Called whenever capabilities can have disappeared.
     pub(crate) fn collect_endpoints(&mut self) {
-        self.maps.collect(&self.caps);
+        self.collect_objects();
         for ep in 0..MAX_ENDPOINTS {
             if !self.endpoints.is_used(ep)
                 || self

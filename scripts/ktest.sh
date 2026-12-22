@@ -74,4 +74,9 @@ expect_kill 16 0x2 "$any_value" "sret in user mode (illegal instruction)"
 expect_kill 17 0x3 "$any_value" "ebreak (breakpoint)"
 expect_kill 18 0x2 "$any_value" "floating-point instruction with sstatus.FS off (illegal instruction)"
 
+# Threads made from untyped memory by thread 0: the first two free slots are 19 and, because the
+# dead thread 19 is still named by its capability, 20.
+grep -aqF 'thread 19 exited with status 0' "$out" || fail "the thread made in the checker's space did not run"
+expect_kill 20 0xc 0x40000000 "first instruction of a thread in an empty address space"
+
 echo "ktest: OK"

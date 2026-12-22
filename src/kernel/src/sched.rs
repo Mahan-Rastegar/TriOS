@@ -10,6 +10,7 @@ use crate::caps::{frame_base, frame_object, Cap, CapError, CapSpace, ObjectType,
 use crate::ipc::{EndpointTable, ENDPOINT_BITS};
 use crate::mapping::MapState;
 use crate::notify::{IrqTable, NotificationTable, NOTIFICATION_BITS};
+use crate::threads::satp_root;
 use crate::untyped::{RetypeError, UntypedObjects, UntypedTable};
 
 #[repr(C, align(16))]
@@ -150,7 +151,7 @@ pub(crate) const SCAUSE_ECALL_FROM_U: u64 = 8;
 /// to the console driver once drivers live in user space).
 pub(crate) const UART_IRQ: u32 = 10;
 
-const UMODE_INITIAL_SSTATUS: u64 = 1 << 5;
+pub(crate) const UMODE_INITIAL_SSTATUS: u64 = 1 << 5;
 
 const TIMER_TICK_INTERVAL: u64 = 1_000_000;
 
@@ -214,6 +215,8 @@ pub const SYS_PT_MAP: u64 = 25;
 pub const SYS_FRAME_MAP: u64 = 26;
 pub const SYS_FRAME_UNMAP: u64 = 27;
 pub const SYS_PT_UNMAP: u64 = 28;
+pub const SYS_THREAD_CONFIGURE: u64 = 29;
+pub const SYS_THREAD_RESUME: u64 = 30;
 /// Only exists when built with the `ktest` feature; otherwise it is `ERR_NOSYS`.
 pub const SYS_KTEST_DONE: u64 = 63;
 
@@ -251,7 +254,9 @@ pub enum ThreadState {
     Running,
     /// Waiting for an event; `Thread::block` says which (IPC and interrupts come in Phase 4).
     Blocked,
-    /// Finished or killed; the slot is not reused yet.
+    /// Made by retyping and not yet started (ADR-0023).
+    Stopped,
+    /// Finished or killed; the slot is not reused while a capability names it.
     Dead,
 }
 
@@ -315,6 +320,12 @@ pub struct Thread {
     pub faulted: bool,
     /// Label and four words of the fault message.
     pub fault_msg: [u64; 5],
+    /// For a thread made by retyping: the untyped memory that paid for it. `None` for the
+    /// threads of the boot image.
+    pub base: Option<u64>,
+    /// The root of the `AddressSpace` object the thread runs in, if it runs in one. The thread
+    /// ends when the space does.
+    pub space_root: Option<u64>,
 }
 
 impl Thread {
@@ -345,6 +356,8 @@ impl Thread {
             fault: None,
             faulted: false,
             fault_msg: [0; 5],
+            base: None,
+            space_root: None,
         }
     }
 }
@@ -357,11 +370,13 @@ impl Default for Thread {
 
 /// The error code and value that a capability system call returns (ADR-0014). All slot numbers
 /// refer to the caller's own table.
+#[allow(clippy::too_many_arguments)]
 fn cap_call(
     caps: &mut CapSpace,
     untyped: &mut UntypedObjects,
     endpoints: &EndpointTable,
     notifications: &NotificationTable,
+    thread_bases: &[Option<u64>; MAX_THREADS],
     me: usize,
     number: u64,
     a: [u64; 4],
@@ -380,7 +395,14 @@ fn cap_call(
             // object's memory is free to be handed out again.
             if let (Ok(c), Ok(_)) = (held, r) {
                 if c.kind == ObjectType::Untyped
-                    && !has_live_children(caps, untyped, endpoints, notifications, c.object)
+                    && !has_live_children(
+                        caps,
+                        untyped,
+                        endpoints,
+                        notifications,
+                        thread_bases,
+                        c.object,
+                    )
                 {
                     let range = usize::try_from(c.object)
                         .ok()
@@ -434,6 +456,7 @@ fn has_live_children(
     untyped: &UntypedObjects,
     endpoints: &EndpointTable,
     notifications: &NotificationTable,
+    thread_bases: &[Option<u64>; MAX_THREADS],
     idx: u64,
 ) -> bool {
     let Some((lo, bits)) = usize::try_from(idx).ok().and_then(|i| untyped.get(i)) else {
@@ -443,6 +466,10 @@ fn has_live_children(
     caps.any(|c| match c.kind {
         ObjectType::Frame => (lo..hi).contains(&frame_base(c.object)),
         ObjectType::PageTable | ObjectType::AddressSpace => (lo..hi).contains(&c.object),
+        ObjectType::Thread => usize::try_from(c.object)
+            .ok()
+            .and_then(|i| thread_bases.get(i).copied().flatten())
+            .is_some_and(|b| (lo..hi).contains(&b)),
         ObjectType::Endpoint => usize::try_from(c.object)
             .ok()
             .and_then(|i| endpoints.base(i))
@@ -977,13 +1004,19 @@ impl KernelState {
     /// still loaded in the hardware until the HAL switches to the next thread.
     pub fn take_dead_space(&mut self) -> Option<(usize, u64)> {
         let active = self.threads[self.current].satp;
-        let (tid, thread) = self
-            .threads
-            .iter_mut()
-            .enumerate()
-            .find(|(_, t)| t.state == ThreadState::Dead && t.satp != 0 && t.satp != active)?;
-        let satp = thread.satp;
-        thread.satp = 0;
+        // Only boot threads own the space they run in; a thread made later may still run in it.
+        let tid = (0..MAX_THREADS).find(|&i| {
+            let t = &self.threads[i];
+            t.state == ThreadState::Dead
+                && t.base.is_none()
+                && t.satp != 0
+                && satp_root(t.satp) != satp_root(active)
+                && !self
+                    .threads
+                    .iter()
+                    .any(|o| o.is_live() && satp_root(o.satp) == satp_root(t.satp))
+        })?;
+        let satp = core::mem::take(&mut self.threads[tid].satp);
         Some((tid, satp))
     }
 
@@ -1027,6 +1060,13 @@ impl KernelState {
             && self.notify_invariant_holds()
             && self.maps.invariant_holds()
             && self.maps.backed_by(&self.caps)
+            // Threads made by retyping exist only while a capability names them.
+            && self.threads.iter().enumerate().all(|(i, t)| {
+                t.base.is_none()
+                    || self
+                        .caps
+                        .any(|c| c.kind == ObjectType::Thread && c.object == i as u64)
+            })
     }
 
     /// Execute the system call that the current thread just made.
@@ -1036,6 +1076,8 @@ impl KernelState {
     /// Every other register is left untouched.
     fn syscall(&mut self) -> (Event, bool) {
         let tid = self.current as u64;
+        let thread_bases: [Option<u64>; MAX_THREADS] =
+            core::array::from_fn(|i| self.threads[i].base);
         let thread = &mut self.threads[self.current];
         // Resume after the `ecall` instruction.
         thread.frame.sepc = thread.frame.sepc.wrapping_add(4);
@@ -1047,6 +1089,12 @@ impl KernelState {
         }
         if number == SYS_CAP_GIVE {
             return self.give_syscall();
+        }
+        if number == SYS_UNTYPED_RETYPE && thread.frame.x[11] == ObjectType::Thread as u64 {
+            return self.retype_thread_syscall();
+        }
+        if number == SYS_THREAD_CONFIGURE || number == SYS_THREAD_RESUME {
+            return self.thread_syscall(number == SYS_THREAD_CONFIGURE);
         }
         if (SYS_PT_MAP..=SYS_PT_UNMAP).contains(&number) {
             return self.map_syscall(number);
@@ -1102,6 +1150,7 @@ impl KernelState {
                     &mut self.untyped,
                     &self.endpoints,
                     &self.notifications,
+                    &thread_bases,
                     me,
                     number,
                     [x[10], x[11], x[12], x[13]],
@@ -1494,7 +1543,7 @@ mod tests {
 
     #[test]
     fn unknown_syscalls_fail_with_nosys_and_zero_value() {
-        for number in [0, 29, 62, 64, 65, 999, u64::MAX] {
+        for number in [0, 31, 62, 64, 65, 999, u64::MAX] {
             let mut k = kernel();
             let (_, out) = ecall(&mut k, number, 7);
             assert_eq!(out, Event::None, "syscall {number}");

@@ -393,6 +393,7 @@ impl CapSpace {
                         | ObjectType::Untyped
                         | ObjectType::Endpoint
                         | ObjectType::Notification
+                        | ObjectType::Thread
                         | ObjectType::PageTable
                         | ObjectType::AddressSpace
                 )

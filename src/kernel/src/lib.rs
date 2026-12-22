@@ -25,6 +25,7 @@ pub mod sched;
 pub mod sv39;
 #[cfg(test)]
 mod testutil;
+pub mod threads;
 pub mod untyped;
 
 #[cfg(not(test))]

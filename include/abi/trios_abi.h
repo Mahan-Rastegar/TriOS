@@ -37,6 +37,8 @@
 #define SYS_FRAME_MAP   26 /* a0 = Frame slot, a1 = AddressSpace slot, a2 = address, a3 = rights (1 R, 2 W, 4 X) */
 #define SYS_FRAME_UNMAP 27 /* a0 = AddressSpace slot, a1 = address of the page */
 #define SYS_PT_UNMAP    28 /* a0 = AddressSpace slot, a1 = address, a2 = level (1 or 0) */
+#define SYS_THREAD_CONFIGURE 29 /* thread, address space or all ones, pc, sp */
+#define SYS_THREAD_RESUME    30 /* thread */
 
 /* Fault messages: the handler receives label FAULT_USER_EXCEPTION, words scause, sepc, stval, 0,
  * and the badge of the endpoint capability it was set with. It answers with label 0 to resume the

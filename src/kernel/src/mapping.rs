@@ -563,7 +563,13 @@ impl KernelState {
     }
 
     /// The object of the capability in slot `s`, which must be of `kind` and hold `need`.
-    fn object_in(&self, me: usize, s: u64, kind: ObjectType, need: Rights) -> Result<u64, u64> {
+    pub(crate) fn object_in(
+        &self,
+        me: usize,
+        s: u64,
+        kind: ObjectType,
+        need: Rights,
+    ) -> Result<u64, u64> {
         let s = usize::try_from(s)
             .ok()
             .filter(|&s| s < CSLOTS)

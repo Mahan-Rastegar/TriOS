@@ -181,8 +181,62 @@ user_ktest_check:
     CALL 22, ERR_OK,         SYS_PT_UNMAP,  14, 0x40000000, 1
     CALL 23, ERR_OK,         SYS_CAP_REVOKE, 1                     /* gives the memory back */
 
+    /*
+     * 24-35: threads from untyped memory (ADR-0023). Kind 3, size bits 10.
+     * First a thread in this address space, which writes a word this thread then reads.
+     */
+    CALL 24, ERR_OK,          SYS_UNTYPED_RETYPE, 1, 3, 10, 14
+    CALL 25, ERR_INVALID_ARG, SYS_THREAD_RESUME, 14                /* not configured */
+    li      a7, SYS_THREAD_CONFIGURE
+    li      a0, 14
+    li      a1, -1                  /* this address space */
+    lla     a2, user_ktest_child
+    li      a3, 0
+    ecall
+    EXPECT_RESULT 26, ERR_OK, 0
+    CALL 27, ERR_OK,          SYS_THREAD_RESUME, 14
+    li      s5, 0x40100040          /* a word in this thread's data page */
+    li      s6, 0x5A5A
+    li      s4, 100
+5:  li      a7, SYS_YIELD
+    ecall
+    ld      t0, 0(s5)
+    beq     t0, s6, 6f
+    addi    s4, s4, -1
+    bnez    s4, 5b
+    FAIL    28
+6:
+    /*
+     * Then a thread in a new, empty address space. It faults on its first instruction, which
+     * shows that the kernel runs on the new root table (its own entries are there) and that the
+     * user part is empty. scripts/ktest.sh checks the fault.
+     */
+    CALL 29, ERR_OK,          SYS_UNTYPED_RETYPE, 1, 9, 12, 15
+    CALL 30, ERR_OK,          SYS_UNTYPED_RETYPE, 1, 3, 10, 7
+    CALL 31, ERR_OK,          SYS_THREAD_CONFIGURE, 7, 15, 0x40000000, 0
+    CALL 32, ERR_OK,          SYS_THREAD_RESUME, 7
+    li      s4, 6
+7:  li      a7, SYS_YIELD
+    ecall
+    addi    s4, s4, -1
+    bnez    s4, 7b
+    CALL 33, ERR_OK,          SYS_CAP_REVOKE, 1                    /* both threads go */
+    CALL 34, ERR_EMPTY_SLOT,  SYS_THREAD_RESUME, 14
+    CALL 35, ERR_OK,          SYS_UNTYPED_RETYPE, 1, 3, 10, 14     /* and there is room again */
+    CALL 36, ERR_OK,          SYS_CAP_REVOKE, 1
+
     /* all checks passed */
     li      a7, SYS_KTEST_DONE
+    li      a0, 0
+    ecall
+    j       .
+
+/* Started by the checker in its own address space. */
+user_ktest_child:
+    li      t0, 0x40100040
+    li      t1, 0x5A5A
+    sd      t1, 0(t0)
+    li      a7, SYS_EXIT
     li      a0, 0
     ecall
     j       .
