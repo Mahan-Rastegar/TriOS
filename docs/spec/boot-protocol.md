@@ -52,9 +52,9 @@ send-only copy, gives it to `hello` (thread 1) and serves the endpoint; `hello` 
 
 ## What is not there yet
 
-* Creating threads from untyped memory. Address spaces can be built and frames mapped into them
-  ([Address spaces and mapping](address-spaces.md)), but a user program cannot yet start another program; the threads of the
-  image are all there is.
+* Starting another program. Threads can be made ([Threads](threads.md)) and address spaces built
+  ([Address spaces and mapping](address-spaces.md)), but nothing can yet put code into a new address space: the root task has
+  no capability to its own space. New threads can run the code of the image.
 * A boot information page. The registers above carry everything the root task needs today.
 * More than 16 capability slots per thread (no CNodes).
 

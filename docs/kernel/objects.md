@@ -105,7 +105,7 @@ has its tables linked, pages do not overlap, and every record has its capability
 
 ## What is missing
 
-Retyping to threads, and CNodes if the flat table is outgrown. This page grows one section per object when they exist.
+CNodes if the flat table is outgrown, and a capability to a boot thread's own address space. This page grows one section per object when they exist.
 
 ## The root task's capabilities
 

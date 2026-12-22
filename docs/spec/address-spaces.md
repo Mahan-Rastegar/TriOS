@@ -61,5 +61,5 @@ revoking untyped memory removes everything that was built from it.
 
 ## Not there yet
 
-No thread can run in an address space made this way: threads cannot yet be created from untyped memory. A mapped frame
-can therefore not yet be read or written by user code.
+A thread can run in an address space made this way ([Threads](threads.md)), but nothing can yet write code or data into its
+frames from user code: that needs a mapping into the writer's own space, which the boot image's threads cannot make.

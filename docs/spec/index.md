@@ -8,6 +8,7 @@ Normative documents: what the kernel promises.
 | [System call ABI](syscall-abi.md) | version 0 (Phase 1) |
 | [Capabilities](capabilities.md) | version 0, ADR-0014 and ADR-0015 (Phase 4) |
 | [Address spaces and mapping](address-spaces.md) | version 0, ADR-0022 (accepted, Phase 4) |
+| [Threads](threads.md) | version 0, ADR-0023 (proposed, Phase 4) |
 | [Endpoint IPC](ipc.md) | version 0, ADR-0016 and ADR-0017 (accepted, Phase 4) |
 | [Notifications and interrupts](notifications.md) | version 0, ADR-0018 (accepted, Phase 4) |
 | [Fault forwarding](faults.md) | version 0, ADR-0019 (accepted, Phase 4) |

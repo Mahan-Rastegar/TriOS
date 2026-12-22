@@ -84,6 +84,8 @@ Any number that is not assigned returns `ERR_NOSYS`; the calling thread keeps ru
 | 26 | `SYS_FRAME_MAP` | `a0` frame slot, `a1` address space slot, `a2` address, `a3` access bits | 0 | map a frame |
 | 27 | `SYS_FRAME_UNMAP` | `a0` address space slot, `a1` address | 0 | remove a page |
 | 28 | `SYS_PT_UNMAP` | `a0` address space slot, `a1` address, `a2` level | 0 | remove an empty page table |
+| 29 | `SYS_THREAD_CONFIGURE` | `a0` thread slot, `a1` address space slot or all ones, `a2` first instruction, `a3` stack pointer | 0 | set up a stopped thread |
+| 30 | `SYS_THREAD_RESUME` | `a0` thread slot | 0 | start a configured thread |
 
 Calls 6 to 11 are specified in [Capabilities](capabilities.md). They use arguments `a0` to `a3`, and still change
 only `a0` and `a1`.
@@ -92,7 +94,7 @@ Call 22 is specified in [Fault forwarding](faults.md); it changes only `a0` and 
 
 Call 24 is specified in [Capabilities](capabilities.md#handing-a-capability-to-another-thread-t49-adr-0021); it changes only `a0` and `a1`.
 
-Calls 25 to 28 are specified in [Address spaces and mapping](address-spaces.md); they change only `a0` and `a1`.
+Calls 25 to 28 are specified in [Address spaces and mapping](address-spaces.md); they change only `a0` and `a1`. Calls 29 and 30 are specified in [Threads](threads.md), and also change only `a0` and `a1`.
 
 Call 23 is specified in [Capabilities](capabilities.md#the-root-task-and-its-boot-capabilities-t48-adr-0020); it changes only `a0` and `a1`.
 
