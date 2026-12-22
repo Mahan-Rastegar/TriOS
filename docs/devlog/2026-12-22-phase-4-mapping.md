@@ -20,8 +20,12 @@ write into untyped memory. A check that needs real memory belongs in the test bu
 way. The QEMU test checks that the calls succeed and fail as specified, not that the hardware translates through the
 new tables.
 
-**Later the same day:** threads from untyped memory (ADR-0023, proposed; [specification](../spec/threads.md)). `make ktest`
+**Later the same day:** threads from untyped memory (ADR-0023, accepted; [specification](../spec/threads.md)). `make ktest`
 starts one thread in the checker's own space and one in a new, empty space, which faults on its first instruction as it
 should.
 
-**Next:** let the root task map frames into its own address space, so that it can put code into a new one.
+**Acceptance later the same day:** ADR-0023 and ADR-0024 were accepted by the author on 2026-12-22. ADR-0024 decides a
+boot `AddressSpace` capability in slot 14 so the root task can map frames into its own space.
+
+**Next:** implement ADR-0024, then let the root task map frames into its own address space so that it can put code into a
+new one.
