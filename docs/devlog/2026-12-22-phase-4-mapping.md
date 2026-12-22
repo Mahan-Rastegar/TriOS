@@ -4,7 +4,7 @@
 **Goal:** the first half of the rest of T4.3: address spaces and page tables made from untyped memory, and frames mapped
 into them.
 
-**Done:** ADR-0022 (proposed) and [its specification](../spec/address-spaces.md). Retype kinds 8 and 9; system calls 25 to
+**Done:** ADR-0022 (accepted the same day) and [its specification](../spec/address-spaces.md). Retype kinds 8 and 9; system calls 25 to
 28; a record of spaces, links and mappings in the kernel, which the page-table writes follow. `make ktest` makes the
 calls from user mode on the real page tables.
 

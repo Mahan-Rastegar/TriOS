@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Address spaces and mapping
 
-Version 0, ADR-0022 (proposed, Phase 4). Implementation: `src/kernel/src/mapping.rs`.
+Version 0, ADR-0022 (accepted, Phase 4). Implementation: `src/kernel/src/mapping.rs`.
 
 ## Objects
 

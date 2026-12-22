@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-0022: Address spaces and page tables from untyped memory, and mapping frames
 
-- **Status:** proposed
+- **Status:** accepted by the author on 2026-12-22
 - **Date:** 2026-12-22
 
 ## Context
