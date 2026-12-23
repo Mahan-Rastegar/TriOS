@@ -29,3 +29,10 @@ safe `reap_dead_space` helper in `sched.rs` used by production `ffi.rs`, plus th
 4-B + 4-C + 4-G + 4-J (369 host tests, smoke, ktest, smp-boot, mem-scale all pass). PROPOSED-4-G is
 closed across 4-G + 4-J; Testing's PROPOSED-4-H branch `test/end-to-end-loader-ktest` is active at
 `f93328e`. Verification can now start PROPOSED-4-F.
+
+**Later:** Verification delivered an expanded PROPOSED-4-F report covering the previously missing README
+items and more of the HAL `unsafe` table, but Atlas returned it as partial again: `ffi.rs::report` and
+`ffi.rs::ktest_done` are still not mapped, `write_bytes` at line 524 is wrongly attributed to
+`reap_dead_spaces`, `rust_ktest_fault_case` is misnamed, and the "Not yet covered" assessment does not
+distinguish implementation from verification coverage. Verification must correct those points before
+PROPOSED-4-I starts. PROPOSED-4-H remains the other active agent task.
