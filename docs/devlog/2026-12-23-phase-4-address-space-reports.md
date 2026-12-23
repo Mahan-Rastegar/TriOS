@@ -68,3 +68,18 @@ Atlas verified the diff still touches only the eight allowed `docs/spec/*.md` fi
 is clean and `make license-check` passes (`spdx: OK`). PROPOSED-4-I is **done** and ready for external
 review; PROPOSED-4-H remains the active task and external review is pending for 4-B/4-C/4-G/4-J and
 4-I. No branch was pushed or merged.
+
+**Later:** Testing delivered PROPOSED-4-H on `test/end-to-end-loader-ktest` at `12294e2` (base
+`f93328e`): +152/-0 lines limited to the allowed `user/ktest.S` and `scripts/ktest.sh`. Checks 79-105
+write a frame through root's slot-14 boot `AddressSpace` capability at `0x40200000`, prove W^X
+refusals (access bits 6, 7 and 2 refused), unmap the writable view, run `fence.i`, map the same frame
+`READ|EXECUTE` both in root's boot space and in a new `AddressSpace`, and run a retyped thread that
+prints `LOADER:OK` and stores a read-back word checked by the script. Atlas reviewed the diff (no
+existing check changed), accepted the documented QEMU `virt` limitation that `fence.i` presence
+cannot be distinguished from its absence, and ran the full CI set on a clean temp clone integrating
+4-B + 4-C + 4-G + 4-J + 4-I + 4-H at `77b85f1`: `make test` (369 passed), `make fmt-check`,
+`make license-check`, `make clippy`, `make`, `make smoke` (`HELLO=27`), `make ktest`, `make smp-boot`
+and `make mem-scale` all pass. PROPOSED-4-H is **done**. No phase task remains open on the board;
+external review is required for the six unmerged branches (4-B, 4-C, 4-G, 4-J, 4-I, 4-H), ADR-file
+status updates remain outside Atlas ownership, and PROPOSED-4-E phase closure waits on those plus
+author approval. No branch was pushed or merged.
