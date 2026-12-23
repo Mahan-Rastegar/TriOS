@@ -36,3 +36,5 @@ items and more of the HAL `unsafe` table, but Atlas returned it as partial again
 `reap_dead_spaces`, `rust_ktest_fault_case` is misnamed, and the "Not yet covered" assessment does not
 distinguish implementation from verification coverage. Verification must correct those points before
 PROPOSED-4-I starts. PROPOSED-4-H remains the other active agent task.
+
+**Later:** Verification's final PROPOSED-4-F report (169 lines) fixed the remaining issues: `write_bytes` line 524 is in `report()` `Event::ZeroMemory`, `reap_dead_spaces` is called from `rust_kernel_handle_trap:442`, `rust_ktest_fault_case` and `Event::KtestDone` names are correct, and summary counts match the rows (16 valid mapped entries, 3 missing entries with proposed rows, 2 corrected misattributions). PROPOSED-4-F is **done**; repository stayed clean. Kernel PROPOSED-4-I is ready from `9441842` (`docs/phase-4-specs-adr-0024`) to update `docs/spec/**`. Still open for the human: confirmation of PROPOSED-4-C user-space `unsafe` before merge; no branch was pushed or merged.
