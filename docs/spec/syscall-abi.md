@@ -66,7 +66,7 @@ Any number that is not assigned returns `ERR_NOSYS`; the calling thread keeps ru
 | 8 | `SYS_CAP_DELETE` | `a0` slot | 0 | empty a slot |
 | 9 | `SYS_CAP_REVOKE` | `a0` slot | 0 | remove everything derived from the capability |
 | 10 | `SYS_CAP_INFO` | `a0` slot | kind \| rights << 8 (\| size bits << 16 for untyped) | inspect a capability |
-| 11 | `SYS_UNTYPED_RETYPE` | `a0` untyped slot, `a1` kind, `a2` size bits, `a3` empty slot | 0 | make a frame, an endpoint or smaller untyped memory |
+| 11 | `SYS_UNTYPED_RETYPE` | `a0` untyped slot, `a1` kind, `a2` size bits, `a3` empty slot | 0 | make a frame, a thread, an endpoint, a notification, a page table, an address space or smaller untyped memory |
 | 12 | `SYS_SEND` | `a0` endpoint slot, `a1` label, `a2` to `a5` words, `a6` capability slot or all ones | 0 | send a message, wait for a receiver |
 | 13 | `SYS_RECV` | `a0` endpoint slot | label, words, badge in `a1` to `a6` | wait for a message |
 | 14 | `SYS_CALL` | like `SYS_SEND` | the reply, as for `SYS_RECV` | send and wait for the answer |

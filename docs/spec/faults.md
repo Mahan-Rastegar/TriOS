@@ -46,5 +46,6 @@ waiting for a reply, and a thread's fault handler names an endpoint that exists.
 
 ## Not specified yet
 
-* Changing the registers or `pc` of the faulted thread from the handler (needs thread objects).
+* Changing the registers or `pc` of the faulted thread from the handler; there is no call yet to read or write a
+  thread's registers.
 * Faults other than user exceptions; a limit on how often a thread may be resumed.

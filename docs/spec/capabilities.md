@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Capabilities
 
-Normative (ADR-0014). Implementation: `src/kernel/src/caps.rs`; system call glue: `cap_call` in `sched.rs`.
+Normative. Decision records: ADR-0014 (accepted), ADR-0015 (accepted), and ADR-0020 and ADR-0021 (accepted, amended by
+ADR-0024). Implementation: `src/kernel/src/caps.rs`; system call glue: `cap_call` in `sched.rs`.
 
 ## What a capability is
 
@@ -20,8 +21,9 @@ only way to put one into a table is the kernel (at thread creation) or a derivat
 ## The table
 
 Each thread has `CSLOTS` = 16 slots, numbered 0 to 15, in a table of its own. A slot is empty or holds a capability.
-Slot 0 of every thread holds a `Thread` capability to the thread itself with all rights. A system call can name only
-slots of the **caller's own** table.
+A boot thread starts with a `Thread` capability to itself with all rights in slot 0; a thread made from untyped memory
+starts with an empty table, including slot 0 (ADR-0023; see [Threads](threads.md)). A system call can name only slots
+of the **caller's own** table.
 
 ## Derivation tree
 
@@ -88,24 +90,33 @@ allowed (0 for mint, a kind that has no badge, a capability that already has one
 source (or the slot to delete, revoke or inspect) is empty; `ERR_SLOT_IN_USE` (4) when the destination is taken.
 A failed call changes nothing.
 
-## Not specified yet
+## Specified elsewhere
 
 * What an `Endpoint` capability allows, and how a capability travels in a message (one copy, needs `GRANT`; ADR-0017), is in [Endpoint IPC](ipc.md).
 * Mapping frames is in [Address spaces and mapping](address-spaces.md).
 
-## The root task and its boot capabilities (T4.8, ADR-0020)
+## The root task and its boot capabilities (T4.8, ADR-0020, amended by ADR-0024)
 
 Thread 0 is the root task. Before its first instruction the kernel gives it:
 
 | Slot | Capability |
 |---|---|
-| 0 | its own `Thread` capability, as every thread has |
+| 0 | its own `Thread` capability, as every boot thread has |
 | 1 to 8 | `Untyped`, all rights: the eight largest untouched blocks of free memory, largest first (equal sizes in table order); fewer if there are fewer blocks |
 | 9 | `IrqControl`, all rights |
-| 10 to 13 | `Thread`, all rights: one for each other thread that exists at boot, in thread order, at most four (ADR-0021) |
+| 10 to 13 | `Thread`, all rights: one for each other live boot thread, in thread order, at most four (ADR-0021) |
+| 14 | `AddressSpace`, `READ \| WRITE`: root's own boot address space (ADR-0024) |
 
 and in registers `a0` = number of untyped capabilities, `a1` = first untyped slot (1), `a2` = interrupt control slot (9),
-`a3` = first free slot (10 plus the number of thread capabilities), `a4` = number of thread capabilities. A block the kernel or anyone else has already taken memory from is never given away.
+`a3` = first empty slot, and `a4` = number of thread capabilities. `a3` is `10 + a4` when `a4 < 4`, or `15` when
+`a4 = 4`; it never names slot 14. A block the kernel or anyone else has already taken memory from is never given away.
+
+Slot 14 is always root's kernel-created `AddressSpace` capability for its own boot space and is never a free slot. The
+capability has `READ | WRITE` and no `GRANT`; copies can only have the same rights or fewer. It is authority to map into
+that space, not ownership: the space stays kernel-owned and deleting or revoking the capability does not free it or end a
+thread running in it (ADR-0024; see [Address spaces and mapping](address-spaces.md)). With all four other boot-thread
+capabilities present, slot 15 is root's only free slot, so root deletes unused boot capabilities to make room to load a
+program (ADR-0024 point 7).
 
 `SYS_CAP_INFO` (10) returns `kind | rights << 8` and, for an `Untyped` capability, the size of the block as a power of two in
 bits 16 and up, so the root task can tell how large each block is.

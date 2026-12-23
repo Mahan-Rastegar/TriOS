@@ -82,6 +82,5 @@ Clause 5 of `KernelState::invariant_holds` (`ipc_invariant_holds`):
 
 ## Not specified yet
 
-* A larger transfer buffer (more than four words, more than one capability); it comes with mapping frames.
-* Notifications and interrupt delivery (T4.6).
+* A larger transfer buffer (more than four words, more than one capability), deferred to Phase 6.
 * Timeouts. A blocked thread can only be released by its peer, by the death of its peer, or by the end of the endpoint.

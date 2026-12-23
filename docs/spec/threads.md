@@ -1,15 +1,15 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Threads
 
-Version 0, ADR-0023 (proposed, Phase 4). Implementation: `src/kernel/src/threads.rs`.
+Version 0, ADR-0023 and ADR-0024 (accepted, Phase 4). Implementation: `src/kernel/src/threads.rs`.
 
 ## Making a thread
 
 `SYS_UNTYPED_RETYPE` with `a1` = 3 (`Thread`) and `a2` = 10. The new capability has all rights and is a child of the untyped
 capability. `ERR_NO_MEMORY` means the untyped memory or the thread table is full.
 
-The thread is **stopped**: it does not run, its capability table is empty, and its registers are zero. It has its creator's
-priority, maximum controlled priority, domain and time slice.
+The thread is **stopped**: it does not run, its capability table is empty, including slot 0, and its registers are zero.
+It has its creator's priority, maximum controlled priority, domain and time slice.
 
 ## Calls
 
@@ -43,7 +43,10 @@ Its capability table is then emptied, and threads waiting for it get `ERR_IPC_CA
 ended stays valid as a name, and every call on it except capability operations answers `ERR_INVALID_ARG`. The table entry is
 free again when no capability names it, and revoking the untyped memory makes the memory reusable.
 
+These rules cover threads made by retyping. A boot thread's own address space stays kernel-owned and is returned only when
+no live thread runs in it (ADR-0023 point 5, ADR-0024; see [Address spaces and mapping](address-spaces.md)).
+
 ## Not there yet
 
-Stopping or re-configuring a started thread, setting its priority, reading or writing its registers, and putting code into an
-address space built with [mapping calls](address-spaces.md).
+Stopping or re-configuring a started thread, setting its priority, and reading or writing its registers. Other boot
+threads' own address spaces still have no mapping capability; root's own boot space does (ADR-0024).
