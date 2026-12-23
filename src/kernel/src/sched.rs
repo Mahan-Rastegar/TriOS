@@ -6,10 +6,13 @@
 //! carried out by the C HAL. Keep it that way: this is the part that will be
 //! translated to Lean (see ADR-0002 and ADR-0003).
 
+use crate::aspace::{destroy_user_space, UserSpace};
 use crate::caps::{frame_base, frame_object, Cap, CapError, CapSpace, ObjectType, Rights, CSLOTS};
+use crate::frames::FrameAllocator;
 use crate::ipc::{EndpointTable, ENDPOINT_BITS};
 use crate::mapping::MapState;
 use crate::notify::{IrqTable, NotificationTable, NOTIFICATION_BITS};
+use crate::sv39::PhysMem;
 use crate::threads::satp_root;
 use crate::untyped::{RetypeError, UntypedObjects, UntypedTable};
 
@@ -277,6 +280,23 @@ pub enum BlockReason {
     Wait(u8),
     /// A call that has been received by thread `n`, waiting for its reply.
     Reply(u8),
+}
+
+/// What giving back one dead thread's address space did. `freed` is the number of frames
+/// `destroy_user_space` reported returning; `returned` is how many the kernel frame pool
+/// actually gained. They must both match the cost recorded when the space was built.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct ReapedSpace {
+    pub tid: usize,
+    pub freed: usize,
+    pub returned: usize,
+}
+
+impl ReapedSpace {
+    /// Whether the space gave back exactly the frames it took and every one reached the pool.
+    pub fn matches_cost(self, expected: usize) -> bool {
+        self.freed == expected && self.returned == self.freed
+    }
 }
 
 #[derive(Copy, Clone)]
@@ -1018,6 +1038,32 @@ impl KernelState {
         })?;
         let satp = core::mem::take(&mut self.threads[tid].satp);
         Some((tid, satp))
+    }
+
+    /// Give back one dead thread's address space if one is ready (see `take_dead_space`).
+    ///
+    /// Before destroying the space, every capability naming it and every `MapState` record
+    /// naming it are removed, so frames and page tables made from untyped memory stay with
+    /// their capabilities and only the frames the kernel took to build the space return to
+    /// the frame pool (ADR-0024). Returns `None` when no dead space can be given back yet.
+    pub fn reap_dead_space<M: PhysMem>(
+        &mut self,
+        mem: &mut M,
+        frames: &mut FrameAllocator,
+    ) -> Option<ReapedSpace> {
+        let (tid, satp) = self.take_dead_space()?;
+        let space = UserSpace::from_satp(satp);
+        // Remove capabilities and records first: `destroy_user_space` walks the page tables
+        // and returns every frame it finds that came from the kernel frame pool.
+        self.purge_boot_space(space.root);
+        let free_before = frames.free_count();
+        let freed = destroy_user_space(mem, frames, space);
+        let returned = frames.free_count() - free_before;
+        Some(ReapedSpace {
+            tid,
+            freed,
+            returned,
+        })
     }
 
     /// Mark the current thread `Dead`. The caller must reschedule afterwards.

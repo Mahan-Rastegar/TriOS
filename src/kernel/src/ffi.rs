@@ -490,25 +490,17 @@ pub extern "C" fn rust_kernel_handle_trap(
 ///
 /// Called from the trap path only, with supervisor interrupts off (see `kernel()`).
 unsafe fn reap_dead_spaces() {
-    while let Some((tid, satp)) = kernel().take_dead_space() {
-        let space = aspace::UserSpace::from_satp(satp);
-        // Remove every capability and record naming the boot space before its page tables are
-        // freed (ADR-0024). Untyped frames and page tables stay with their capabilities; only
-        // the kernel-taken boot frames are returned by `destroy_user_space`.
-        kernel().purge_boot_space(space.root);
-        let free_before = frames().free_count();
-        let freed = aspace::destroy_user_space(&mut IdentityMem, frames(), space);
-        let returned = frames().free_count() - free_before;
-        let expected = (*core::ptr::addr_of!(SPACE_COST))[tid] as usize;
+    while let Some(reaped) = kernel().reap_dead_space(&mut IdentityMem, frames()) {
+        let expected = (*core::ptr::addr_of!(SPACE_COST))[reaped.tid] as usize;
         *core::ptr::addr_of_mut!(SPACES_FREED) += 1;
-        *core::ptr::addr_of_mut!(FRAMES_FREED) += freed;
-        if freed != expected || returned != freed {
+        *core::ptr::addr_of_mut!(FRAMES_FREED) += reaped.freed;
+        if !reaped.matches_cost(expected) {
             kprintln!(
                 "\n[kernel] LEAK: thread {} space took {} frames, gave back {} ({} reached the pool)",
-                tid,
+                reaped.tid,
                 expected,
-                freed,
-                returned
+                reaped.freed,
+                reaped.returned
             );
             #[cfg(feature = "ktest")]
             {
@@ -518,8 +510,8 @@ unsafe fn reap_dead_spaces() {
         } else {
             kprintln!(
                 "\n[kernel] thread {} address space freed: {} frames, {} free",
-                tid,
-                freed,
+                reaped.tid,
+                reaped.freed,
                 frames().free_count()
             );
         }

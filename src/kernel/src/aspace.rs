@@ -217,13 +217,19 @@ pub fn destroy_user_space<M: PhysMem, F: FrameSource>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::caps::{frame_object, Cap, ObjectType, Rights};
+    use crate::caps::{frame_base, frame_object, Cap, CapSpace, ObjectType, Rights};
     use crate::frames::FrameAllocator;
     use crate::layout::{build_kernel_map, ImageLayout};
     use crate::mapping::{self, Mapping, MAP_R};
-    use crate::regions::Range;
-    use crate::sched::{Event, KernelState};
+    use crate::regions::{Range, RegionSet};
+    use crate::sched::{
+        Event, KernelState, ThreadInit, ThreadState, ERR_OK, SCAUSE_ECALL_FROM_U, SYS_CAP_COPY,
+        SYS_CAP_DELETE, SYS_CAP_GIVE, SYS_EXIT, SYS_FRAME_MAP, SYS_PT_MAP, SYS_THREAD_CONFIGURE,
+        SYS_UNTYPED_RETYPE, SYS_YIELD,
+    };
     use crate::testutil::SimMem;
+    use crate::threads::{satp_root, OWN_SPACE};
+    use crate::untyped::UntypedTable;
 
     /// End of a 16 MiB RAM that starts at 0x8000_0000.
     const RAM_END: u64 = 0x8100_0000;
@@ -654,6 +660,361 @@ mod tests {
             frame_object(USER_PAGE, 12)
         );
         assert_ne!(mem.read_u64(USER_L0) & sv39::PTE_V, 0);
+    }
+
+    /// Make a system call as the current thread, carry out the page-table event it asked for,
+    /// return `a0`.
+    fn call_ecall(
+        k: &mut KernelState,
+        mem: &mut SimMem,
+        kroot: u64,
+        number: u64,
+        a: [u64; 4],
+    ) -> u64 {
+        let cur = k.current;
+        assert_eq!(k.threads[cur].state, ThreadState::Running);
+        {
+            let f = &mut k.threads[cur].frame;
+            f.x[17] = number;
+            f.x[10..14].copy_from_slice(&a);
+        }
+        let (action, event) = k.handle_trap(SCAUSE_ECALL_FROM_U, 0);
+        let changes_tables = matches!(
+            event,
+            Event::LinkTable { .. }
+                | Event::UnlinkTable { .. }
+                | Event::MapPage { .. }
+                | Event::UnmapPage { .. }
+        );
+        assert!(
+            !changes_tables || action.flush_tlb != 0,
+            "TLB flush for call {number}"
+        );
+        match event {
+            Event::ZeroMemory { base, len } => {
+                for pa in (base..base + len).step_by(8) {
+                    mem.write_u64(pa, 0);
+                }
+            }
+            other => assert!(mapping::apply(mem, kroot, other), "{other:?}"),
+        }
+        while let Some(e) = k.maps.take_removal() {
+            assert_eq!(action.flush_tlb, 1, "TLB flush for removals");
+            assert!(mapping::apply(mem, kroot, e), "{e:?}");
+        }
+        assert!(k.invariant_holds(), "invariant broken by call {number}");
+        assert!(
+            k.caps.invariant_holds(),
+            "capability tree broken by call {number}"
+        );
+        k.threads[cur].frame.x[10]
+    }
+
+    #[test]
+    fn root_exit_reaps_the_boot_space_and_returns_only_kernel_frames_once() {
+        const UNTYPED_BASE: u64 = 0x9000_0000;
+        const UNTYPED_SIZE: u64 = 0x20_0000;
+        const BOOT_SPACE: u64 = crate::notify::BOOT_SPACE_SLOT as u64;
+        const THREAD1_CAP: u64 = crate::notify::BOOT_THREAD_FIRST as u64;
+        const PAGE_TABLE_CAP: u64 = 11;
+        const FRAME_CAP: u64 = 12;
+        const HELPER_CAP: u64 = 13;
+        const ROOT_COPY: u64 = 15;
+        const T1_BOOT_CAP: u64 = 3;
+        const T1_HELPER_CAP: u64 = 4;
+        const T1_BOOT_COPY: u64 = 5;
+        const T1_PAGE_TABLE: u64 = 6;
+        const T1_FRAME: u64 = 7;
+        const HELPER: usize = 2;
+        const BOOT_RW: u64 = Rights::READ.0 as u64 | Rights::WRITE.0 as u64;
+        const VA: u64 = mapping::BOOT_RESERVED_END;
+        const OTHER_SPACE: u64 = 0x8f00_0000;
+
+        let (mut mem, mut fa, kroot) = kernel();
+        let (bytes, _) = program();
+        let free_before_build = fa.free_count();
+        let (space, _) = build_user_space_elf(&mut mem, &mut *fa, kroot, &bytes, 1).unwrap();
+        // This is the same accounting as `SPACE_COST` in `ffi.rs`.
+        let space_cost = free_before_build - fa.free_count();
+        assert_eq!(space_cost, PROGRAM_FRAMES);
+        let free_after_build = fa.free_count();
+
+        let boot_l1_pte = mem.read_u64(space.root + (USER_BASE >> 30) * 8);
+        assert_ne!(boot_l1_pte & sv39::PTE_V, 0);
+        let boot_l1 = sv39::pte_pa(boot_l1_pte);
+
+        let mut k = KernelState::new();
+        assert_eq!(
+            k.init_threads(&[
+                ThreadInit {
+                    entry: USER_BASE,
+                    sp: USER_STACK_TOP,
+                    satp: space.satp,
+                },
+                ThreadInit {
+                    entry: USER_BASE,
+                    sp: USER_STACK_TOP,
+                    satp: sv39::satp_value(OTHER_SPACE, 2),
+                },
+            ]),
+            0
+        );
+        let mut regions = RegionSet::new();
+        regions
+            .insert(UNTYPED_BASE, UNTYPED_BASE + UNTYPED_SIZE)
+            .unwrap();
+        let mut untyped_table = UntypedTable::new();
+        crate::untyped::carve(&regions, &mut untyped_table);
+        assert_eq!(k.load_untyped(&untyped_table), 1);
+        assert!(k.maps.add_boot_space(space.root, boot_l1));
+        k.give_boot_caps(0);
+
+        // Root retypes a page table, a frame and a helper thread from its untyped block, then
+        // configures the helper to run in root's own boot space.
+        assert_eq!(
+            call_ecall(
+                &mut k,
+                &mut mem,
+                kroot,
+                SYS_UNTYPED_RETYPE,
+                [1, 8, 12, PAGE_TABLE_CAP]
+            ),
+            ERR_OK
+        );
+        assert_eq!(
+            call_ecall(
+                &mut k,
+                &mut mem,
+                kroot,
+                SYS_UNTYPED_RETYPE,
+                [1, 2, 12, FRAME_CAP]
+            ),
+            ERR_OK
+        );
+        assert_eq!(
+            call_ecall(
+                &mut k,
+                &mut mem,
+                kroot,
+                SYS_UNTYPED_RETYPE,
+                [1, 3, 10, HELPER_CAP]
+            ),
+            ERR_OK
+        );
+        assert_eq!(
+            call_ecall(
+                &mut k,
+                &mut mem,
+                kroot,
+                SYS_THREAD_CONFIGURE,
+                [HELPER_CAP, OWN_SPACE, USER_BASE, USER_STACK_TOP]
+            ),
+            ERR_OK
+        );
+        assert_eq!(k.threads[HELPER].state, ThreadState::Stopped);
+        assert_eq!(satp_root(k.threads[HELPER].satp), space.root);
+        let user_l0 = k.caps.lookup(0, PAGE_TABLE_CAP as usize).unwrap().object;
+        let user_frame_object = k.caps.lookup(0, FRAME_CAP as usize).unwrap().object;
+        let user_page = frame_base(user_frame_object);
+
+        // Root keeps a copy of the boot capability, transfers one to the other boot thread
+        // (twice), and gives it, the page table, the frame and the helper to that thread.
+        // The helper also gets a copy of the boot capability.
+        assert_eq!(
+            call_ecall(
+                &mut k,
+                &mut mem,
+                kroot,
+                SYS_CAP_COPY,
+                [BOOT_SPACE, ROOT_COPY, 1, 0]
+            ),
+            ERR_OK
+        );
+        for (src, dst, mask) in [
+            (BOOT_SPACE, T1_BOOT_CAP, BOOT_RW),
+            (BOOT_SPACE, T1_BOOT_COPY, BOOT_RW),
+            (PAGE_TABLE_CAP, T1_PAGE_TABLE, BOOT_RW),
+            (FRAME_CAP, T1_FRAME, BOOT_RW),
+            (HELPER_CAP, T1_HELPER_CAP, Rights::ALL.0 as u64),
+        ] {
+            assert_eq!(
+                call_ecall(
+                    &mut k,
+                    &mut mem,
+                    kroot,
+                    SYS_CAP_GIVE,
+                    [THREAD1_CAP, src, dst, mask]
+                ),
+                ERR_OK
+            );
+        }
+        assert_eq!(
+            call_ecall(
+                &mut k,
+                &mut mem,
+                kroot,
+                SYS_CAP_GIVE,
+                [HELPER_CAP, BOOT_SPACE, 0, BOOT_RW]
+            ),
+            ERR_OK
+        );
+
+        // Let the other boot thread run; it maps the untyped page table and frame into root's
+        // boot space through its transferred boot capability, using its own capability slots.
+        assert_eq!(
+            call_ecall(&mut k, &mut mem, kroot, SYS_YIELD, [0; 4]),
+            ERR_OK
+        );
+        assert_eq!(k.current, 1);
+        assert_eq!(
+            call_ecall(
+                &mut k,
+                &mut mem,
+                kroot,
+                SYS_PT_MAP,
+                [T1_PAGE_TABLE, T1_BOOT_CAP, VA, 0]
+            ),
+            ERR_OK
+        );
+        assert_eq!(
+            call_ecall(
+                &mut k,
+                &mut mem,
+                kroot,
+                SYS_FRAME_MAP,
+                [T1_FRAME, T1_BOOT_CAP, VA, mapping::MAP_R | mapping::MAP_W]
+            ),
+            ERR_OK
+        );
+        assert_eq!(
+            sv39::translate(&mem, space.root, VA),
+            Some((user_page, Perm::USER_RW))
+        );
+        assert!(sv39::translate(&mem, space.root, USER_BASE).is_some());
+        assert_eq!(k.maps.link_of(user_l0).unwrap().space, space.root);
+        assert_eq!(
+            k.maps.mapping_at(space.root, VA).unwrap().cap,
+            CapSpace::index_of(1, T1_FRAME as usize).unwrap()
+        );
+        assert!(k.maps.invariant_holds());
+        assert!(k.maps.backed_by(&k.caps));
+
+        // Back to root, which exits while the helper is still live in the boot space and the
+        // transferred boot capability and user mappings remain in the other thread.
+        assert_eq!(
+            call_ecall(&mut k, &mut mem, kroot, SYS_YIELD, [0; 4]),
+            ERR_OK
+        );
+        assert_eq!(k.current, 0);
+        assert_eq!(
+            call_ecall(&mut k, &mut mem, kroot, SYS_EXIT, [7, 0, 0, 0]),
+            ERR_OK
+        );
+        assert_eq!(k.current, 1);
+        assert_eq!(k.threads[0].state, ThreadState::Dead);
+        assert_eq!(k.threads[0].exit_status, 7);
+        assert_eq!(satp_root(k.threads[0].satp), space.root);
+        assert!(k.threads[HELPER].is_live());
+        assert_eq!(satp_root(k.threads[HELPER].satp), space.root);
+        assert_eq!(
+            k.caps.lookup(1, T1_BOOT_CAP as usize).unwrap().object,
+            space.root
+        );
+        assert_eq!(
+            k.caps.lookup(1, T1_BOOT_COPY as usize).unwrap().object,
+            space.root
+        );
+        assert_eq!(k.caps.lookup(HELPER, 0).unwrap().object, space.root);
+        assert_eq!(k.maps.mapping_at(space.root, VA).unwrap().frame, user_page);
+        assert!(k.maps.link_of(user_l0).is_some());
+        assert!(k.maps.link_of(boot_l1).is_some());
+
+        // The boot space is not reaped while a live thread runs in it.
+        assert_eq!(k.reap_dead_space(&mut mem, &mut fa), None);
+        assert_eq!(fa.free_count(), free_after_build);
+        assert_ne!(k.threads[0].satp, 0);
+        assert_eq!(
+            k.caps.lookup(1, T1_BOOT_CAP as usize).unwrap().object,
+            space.root
+        );
+        assert!(k.maps.is_space(space.root));
+        assert!(k.maps.mapping_at(space.root, VA).is_some());
+
+        // The other thread deletes the last capability naming the helper; the helper is gone.
+        assert_eq!(
+            call_ecall(
+                &mut k,
+                &mut mem,
+                kroot,
+                SYS_CAP_DELETE,
+                [T1_HELPER_CAP, 0, 0, 0]
+            ),
+            ERR_OK
+        );
+        assert!(!k.threads[HELPER].is_live());
+        assert_eq!(k.threads[HELPER].state, ThreadState::Inactive);
+        let used_before_reap = k.untyped.watermark(0).unwrap();
+        assert!(used_before_reap > 0);
+        assert_ne!(mem.read_u64(user_l0) & sv39::PTE_V, 0);
+
+        // Now the boot space is reaped: capabilities and records naming it are purged before
+        // its kernel frames are returned, exactly once and matching the recorded cost.
+        let reaped = k
+            .reap_dead_space(&mut mem, &mut fa)
+            .expect("root's boot space is reap-able once the helper is gone");
+        assert_eq!(reaped.tid, 0);
+        assert_eq!(reaped.freed, space_cost);
+        assert_eq!(reaped.returned, space_cost);
+        assert!(reaped.matches_cost(space_cost));
+        assert_eq!(fa.free_count(), free_after_build + space_cost);
+        assert_eq!(fa.free_count(), free_before_build);
+        assert!(fa.invariant_holds());
+        assert_eq!(k.threads[0].satp, 0);
+        assert_eq!(k.reap_dead_space(&mut mem, &mut fa), None);
+        assert_eq!(fa.free_count(), free_before_build);
+
+        // No capability in any thread names the boot space.
+        assert!(!k
+            .caps
+            .any(|c| c.kind == ObjectType::AddressSpace && c.object == space.root));
+        assert!(k.caps.lookup(1, T1_BOOT_CAP as usize).is_err());
+        assert!(k.caps.lookup(1, T1_BOOT_COPY as usize).is_err());
+        assert!(k.caps.lookup(1, T1_PAGE_TABLE as usize).is_ok());
+        assert!(k.caps.lookup(1, T1_FRAME as usize).is_ok());
+        // No MapState space, table or mapping record names the boot space.
+        assert!(!k.maps.is_space(space.root));
+        assert_eq!(k.maps.link_of(boot_l1), None);
+        assert_eq!(k.maps.link_of(user_l0), None);
+        assert_eq!(k.maps.mapping_at(space.root, VA), None);
+        assert_eq!(k.maps.mapping_count(), 0);
+        assert!(!k.maps.has_removals());
+        assert!(k.maps.invariant_holds());
+        assert!(k.maps.backed_by(&k.caps));
+
+        // The untyped page table and frame stay with their capabilities and untyped memory;
+        // neither was returned to the kernel frame pool or reset.
+        assert_eq!(
+            k.caps.lookup(1, T1_PAGE_TABLE as usize).unwrap().kind,
+            ObjectType::PageTable
+        );
+        assert_eq!(
+            k.caps.lookup(1, T1_PAGE_TABLE as usize).unwrap().object,
+            user_l0
+        );
+        assert_eq!(
+            k.caps.lookup(1, T1_FRAME as usize).unwrap().kind,
+            ObjectType::Frame
+        );
+        assert_eq!(
+            k.caps.lookup(1, T1_FRAME as usize).unwrap().object,
+            user_frame_object
+        );
+        assert_eq!(k.untyped.watermark(0), Some(used_before_reap));
+        assert_ne!(mem.read_u64(user_l0) & sv39::PTE_V, 0);
+        assert!(sv39::translate(&mem, space.root, USER_BASE).is_none());
+        assert!(sv39::translate(&mem, space.root, VA).is_none());
+        assert!(k.caps.invariant_holds());
+        assert!(k.invariant_holds());
     }
 
     #[test]
