@@ -1,0 +1,24 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# 2026-12-23: Phase 4 address-space reports and integration check
+
+**Goal:** process the Kernel report for PROPOSED-4-C (put code into a new address space end to end) and
+the Testing report for PROPOSED-4-G (ADR-0024 ktest cases), and decide the next Phase 4 work.
+
+**Done:** checked both branches against `fef475c` and re-ran the full CI set on a clean temp checkout
+integrating PROPOSED-4-B (`fef475c`), PROPOSED-4-C (`9441842`) and PROPOSED-4-G (`f93328e`):
+`make test`, `make fmt-check`, `make license-check`, `make clippy`, `make`, `make smoke`, `make ktest`,
+`make smp-boot` and `make mem-scale` all pass. The loader maps a frame writable at `0x4020_0000`, writes
+a marker stub, unmaps the writable view, runs `fence.i`, maps the frame read-execute in a new
+`AddressSpace` and starts a thread that runs it. Testing remapped the old slot-14 assumptions and added
+ktest checks 37-78 for ADR-0024.
+
+**What broke / was learned:** PROPOSED-4-G is partial because its root-exit/frame-accounting clause
+cannot be expressed in `user/ktest.S` (the root thread must stay alive for the expected dead mask);
+that host-test gap is split to PROPOSED-4-J (Kernel). PROPOSED-4-C adds two user-space `unsafe` uses
+(`core::ptr::write_volatile` in `init.rs` and inline `fence.i` assembly in `user/src/lib.rs`), with no
+kernel `unsafe`; under the stop-and-ask rule the human must confirm them before merge. The ADR-0023 and
+ADR-0024 files and specs still show `proposed` pending author/Kernel status updates.
+
+**Next:** human confirmation of the PROPOSED-4-C user-space `unsafe`; start Kernel PROPOSED-4-J and
+Testing PROPOSED-4-H (at most two active agents), then Verification PROPOSED-4-F. Kernel PROPOSED-4-I
+follows PROPOSED-4-F; no branch was pushed or merged.

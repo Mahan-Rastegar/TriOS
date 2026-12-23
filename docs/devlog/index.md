@@ -12,3 +12,4 @@ One dated file per working session: goal, what was done, what broke, what was le
 | 2026-12-18 | [Phase 3](2026-12-18-phase-3.md) |
 | 2026-12-19 | [Phase 4 begins: the capability table](2026-12-19-phase-4-capabilities.md) |
 | 2026-12-22 | [Phase 4: address spaces and mapping](2026-12-22-phase-4-mapping.md) |
+| 2026-12-23 | [Phase 4 address-space reports and integration check](2026-12-23-phase-4-address-space-reports.md) |
