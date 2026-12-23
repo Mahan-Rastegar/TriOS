@@ -38,3 +38,10 @@ distinguish implementation from verification coverage. Verification must correct
 PROPOSED-4-I starts. PROPOSED-4-H remains the other active agent task.
 
 **Later:** Verification's final PROPOSED-4-F report (169 lines) fixed the remaining issues: `write_bytes` line 524 is in `report()` `Event::ZeroMemory`, `reap_dead_spaces` is called from `rust_kernel_handle_trap:442`, `rust_ktest_fault_case` and `Event::KtestDone` names are correct, and summary counts match the rows (16 valid mapped entries, 3 missing entries with proposed rows, 2 corrected misattributions). PROPOSED-4-F is **done**; repository stayed clean. Kernel PROPOSED-4-I is ready from `9441842` (`docs/phase-4-specs-adr-0024`) to update `docs/spec/**`. Still open for the human: confirmation of PROPOSED-4-C user-space `unsafe` before merge; no branch was pushed or merged.
+
+**Later:** the human confirmed the two PROPOSED-4-C user-space `unsafe` uses (`core::ptr::write_volatile`
+in `user/src/bin/init.rs` and inline `fence.i` assembly in `user/src/lib.rs`) on 2026-12-23. The board
+status and `ROADMAP-PLAN.md` now record that no stop-and-ask remains on 4-C; the integration of 4-B
+(`fef475c`) + 4-C (`9441842`) + 4-G (`f93328e`) + 4-J (`f52d0d1`) has passed the full CI set and is
+ready for external review before any merge recommendation. Still awaiting the active PROPOSED-4-H
+(Testing) and PROPOSED-4-I (Kernel) reports; no branch was pushed or merged.
