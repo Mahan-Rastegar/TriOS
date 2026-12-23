@@ -249,8 +249,11 @@ user_ktest_check:
     /* unlink inside the reserved range: refused, before anything is looked up */
     CALL 43, ERR_INVALID_ARG, SYS_PT_UNMAP,   14, 0x40100000, 0
     CALL 44, ERR_INVALID_ARG, SYS_PT_UNMAP,   14, 0x40000000, 1
-    /* link inside the reserved range: refused */
-    CALL 45, ERR_INVALID_ARG, SYS_PT_MAP,     7, 14, 0x40080000, 0
+    /*
+     * Link inside the reserved range: refused. 0x40000000 is the only 2 MiB-aligned address in
+     * it, so a level-0 link there can only be refused for being reserved, never for alignment.
+     */
+    CALL 45, ERR_INVALID_ARG, SYS_PT_MAP,     7, 14, 0x40000000, 0
     CALL 46, ERR_INVALID_ARG, SYS_PT_MAP,     8, 14, 0x40000000, 1
     /*
      * The kernel-created level-1 link has no page-table capability, so it cannot be unlinked at
