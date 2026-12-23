@@ -23,6 +23,11 @@
  * Thread 18 ..._fault_fp        executes a floating-point instruction            -> illegal instruction
  *                               (sstatus.FS is off, HAL contract H17)
  *
+ * Checks 79-105 (PROPOSED-4-H) write code into a frame through the root task's own boot
+ * address-space capability at 0x40200000, unmap the writable view, and run a thread on that
+ * frame read-execute in a new address space. That thread (20) never exits, so it is alive when
+ * the test ends, like thread 0 and the spinner.
+ *
  * The checker reports through SYS_KTEST_DONE (a test-build-only call): code 0 means
  * every check passed, any other value is the number of the failed check. The kernel
  * then also verifies which threads ended up dead (expected: 1, 3 and 4 to 18) before it
@@ -235,6 +240,11 @@ user_ktest_check:
      * 0x40200000 and above is free; a retyped space is not reserved at all. Then the boot
      * capability and every copy of it go away and the space, and this program, stay. Slots 6, 7,
      * 8 and 15 are free here (checks 8-36 left them so).
+     *
+     * Checks 79-105 are the end-to-end loader case (PROPOSED-4-H) and run between 72 and 73,
+     * because 73 deletes the boot AddressSpace capability in slot 14 that they write through.
+     * Their numbers are out of order on purpose: 73-78 keep the numbers and the expectations
+     * they were written with.
      */
     li      s7, 0x40100000          /* the data page: no refused call may change it */
     ld      s8, 0(s7)
@@ -324,6 +334,89 @@ user_ktest_check:
     li      a0, 14
     ecall
     EXPECT_RESULT 72, ERR_OK, 777    /* AddressSpace, READ|WRITE (ADR-0024) */
+
+    /*
+     * 79-105: end-to-end loader (PROPOSED-4-H). Root writes code into a frame at 0x40200000
+     * through its own boot AddressSpace capability, unmaps the writable view, runs fence.i and
+     * runs a thread on that frame read-execute in a new address space. No frame is ever mapped
+     * writable and executable at the same time: the writable view is gone (93) before the
+     * read-execute one exists (94), and that one is gone (96) before the frame is writable here
+     * again (97). Checks 73-78 follow, unchanged and in their original order, so no existing
+     * check number moves.
+     */
+    /* Give up the four untyped capabilities this task does not need, to make room in 16 slots. */
+    CALL 79, ERR_OK,          SYS_CAP_DELETE, 2
+    CALL 80, ERR_OK,          SYS_CAP_DELETE, 3
+    CALL 81, ERR_OK,          SYS_CAP_DELETE, 4
+    CALL 82, ERR_OK,          SYS_CAP_DELETE, 5
+    /* The four objects the case needs, all retyped from the largest untyped block (slot 1). */
+    CALL 83, ERR_OK,          SYS_UNTYPED_RETYPE, 1, 9, 12, 2   /* the new address space */
+    CALL 84, ERR_OK,          SYS_UNTYPED_RETYPE, 1, 8, 12, 3   /* its level-0 table */
+    CALL 85, ERR_OK,          SYS_UNTYPED_RETYPE, 1, 2, 12, 5   /* the frame the word goes in */
+    CALL 86, ERR_OK,          SYS_UNTYPED_RETYPE, 1, 3, 10, 4   /* the thread that runs the code */
+    /* Above the reserved range in this space: a level-0 table, then the frame read-write. */
+    CALL 87, ERR_OK,          SYS_PT_MAP,     7, 14, 0x40200000, 0
+    CALL 88, ERR_OK,          SYS_FRAME_MAP,  6, 14, 0x40200000, 3
+    /* Copy the code the new thread will run out of this image and into that frame. */
+    lla     t0, user_ktest_loader
+    li      t1, 0x40200000
+    lla     t2, user_ktest_loader_end
+    sub     t2, t2, t0
+    srli    t2, t2, 3                  /* both ends are 8-byte aligned, so this is whole words */
+20: ld      t3, 0(t0)
+    sd      t3, 0(t1)
+    addi    t0, t0, 8
+    addi    t1, t1, 8
+    addi    t2, t2, -1
+    bnez    t2, 20b
+    /* 89: the frame holds the bytes the image holds. */
+    lla     t0, user_ktest_loader
+    ld      t1, 0(t0)
+    li      t2, 0x40200000
+    ld      t3, 0(t2)
+    beq     t1, t3, 21f
+    FAIL    89
+21:
+    /* Write and execute are never both set, and read is always needed (spec: access bits). */
+    CALL 90, ERR_INVALID_ARG, SYS_FRAME_MAP,  6, 14, 0x40200000, 6
+    CALL 91, ERR_INVALID_ARG, SYS_FRAME_MAP,  6, 14, 0x40200000, 7
+    CALL 92, ERR_INVALID_ARG, SYS_FRAME_MAP,  6, 14, 0x40200000, 2
+    /* 93: the writable view goes. 94 fails with ERR_MAPPED if it did not really go. */
+    CALL 93, ERR_OK,          SYS_FRAME_UNMAP, 14, 0x40200000
+    fence.i
+    CALL 94, ERR_OK,          SYS_FRAME_MAP,  6, 14, 0x40200000, 5   /* read + execute */
+    /* Run the routine from the copy: the answer proves the copied bytes are executable here. */
+    lla     t1, user_ktest_loader
+    lla     t2, user_ktest_loader_fn
+    sub     t2, t2, t1
+    li      t1, 0x40200000
+    add     t1, t1, t2
+    jalr    ra, t1, 0
+    EXPECT_REG 95, a0, 0x4C4F4144
+    CALL 96, ERR_OK,          SYS_FRAME_UNMAP, 14, 0x40200000
+    /* The word the new thread writes, readable here through the same frame capability. */
+    CALL 97, ERR_OK,          SYS_FRAME_MAP,  5, 14, 0x40300000, 3
+    /* The new space has no level-1 table linked, so its level-0 table cannot be linked yet. */
+    CALL 98, ERR_NO_TABLE,    SYS_PT_MAP,     3, 2, 0x40200000, 0
+    CALL 99, ERR_OK,          SYS_PT_MAP,     8, 2, 0x40000000, 1   /* level 1 */
+    CALL 100, ERR_OK,         SYS_PT_MAP,     3, 2, 0x40200000, 0   /* level 0 above it */
+    CALL 101, ERR_OK,         SYS_FRAME_MAP,  6, 2, 0x40200000, 5   /* the code, read + execute */
+    CALL 102, ERR_OK,         SYS_FRAME_MAP,  5, 2, 0x40300000, 3   /* the word, read + write */
+    CALL 103, ERR_OK,         SYS_THREAD_CONFIGURE, 4, 2, 0x40200000, 0
+    CALL 104, ERR_OK,         SYS_THREAD_RESUME, 4
+    /* Wait for the word. The thread never exits, so it is still alive when the test ends. */
+    li      s4, 200
+22: li      a7, SYS_YIELD
+    ecall
+    li      t1, 0x40300000
+    ld      t2, 0(t1)
+    li      t3, 0x4F4B4F4B
+    beq     t2, t3, 23f
+    addi    s4, s4, -1
+    bnez    s4, 22b
+    FAIL    105
+23:
+
     CALL 73, ERR_OK,          SYS_CAP_DELETE, 14
     CALL 74, ERR_EMPTY_SLOT,  SYS_CAP_INFO,   14
     ld      s6, 0(s5)               /* what the counter said before the collect */
@@ -497,6 +590,57 @@ user_ktest_fault_ebreak:
 user_ktest_fault_fp:
     fadd.d  ft0, ft0, ft0           /* sstatus.FS is off, so this must trap */
     j       .
+
+/*
+ * The end-to-end loader case (PROPOSED-4-H). Check 88 maps this frame read-write at 0x40200000
+ * through root's own boot AddressSpace capability and copies the two routines below into it, so
+ * the frame holds code that only that mapping could have put there. Check 94 maps the same frame
+ * read-execute and the code at check 95 runs `user_ktest_loader_fn` as a function in root's own
+ * space; checks 101 and 102 map the frame read-execute in a new address space and checks 103 and
+ * 104 start a thread at `user_ktest_loader` in it.
+ *
+ * The thread prints a marker the checker greps for, writes a word the checker waits for, and then
+ * never exits: the in-kernel test expects thread 20 to still be alive when it finishes
+ * (KTEST_EXPECTED_DEAD_MASK), and it is the only thread that starts here.
+ */
+.balign 8
+user_ktest_loader:
+    li      a7, SYS_PUTC
+    li      a0, 'L'
+    ecall
+    li      a0, 'O'
+    ecall
+    li      a0, 'A'
+    ecall
+    li      a0, 'D'
+    ecall
+    li      a0, 'E'
+    ecall
+    li      a0, 'R'
+    ecall
+    li      a0, ':'
+    ecall
+    li      a0, 'O'
+    ecall
+    li      a0, 'K'
+    ecall
+    li      a0, 10
+    ecall
+    li      t0, 0x40300000          /* the frame check 97 mapped read-write here */
+    li      t1, 0x4F4B4F4B
+    sd      t1, 0(t0)
+24: li      a7, SYS_YIELD
+    ecall
+    j       24b
+
+/* The same bytes, run as a function by the checker: the answer proves the copy is executable. */
+.balign 8
+user_ktest_loader_fn:
+    li      a0, 0x4C4F4144
+    ret
+
+.balign 8
+user_ktest_loader_end:
 
 /*
  * The data page at USER_DATA (0x4010_0000, where user.ld places .data): the isolation and

@@ -79,4 +79,12 @@ expect_kill 18 0x2 "$any_value" "floating-point instruction with sstatus.FS off 
 grep -aqF 'thread 19 exited with status 0' "$out" || fail "the thread made in the checker's space did not run"
 expect_kill 20 0xc 0x40000000 "first instruction of a thread in an empty address space"
 
+# The end-to-end loader case (PROPOSED-4-H): thread 0 wrote code into a frame at 0x40200000
+# through its own boot address-space capability, mapped that frame read-execute in a new address
+# space and started a thread on it. The marker is printed by that code and by nothing else.
+# That thread is the second user of thread slot 20, which expect_kill 20 above already saw die;
+# the in-kernel test then requires slot 20 to be alive again at the end (KTEST_EXPECTED_DEAD_MASK).
+grep -aqF 'LOADER:OK' "$out" \
+    || fail "the code written at 0x40200000 did not run in the new address space"
+
 echo "ktest: OK"
