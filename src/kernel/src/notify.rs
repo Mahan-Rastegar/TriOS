@@ -29,9 +29,11 @@ pub const BOOT_UNTYPED_FIRST: usize = 1;
 pub const BOOT_UNTYPED_MAX: usize = 8;
 pub const BOOT_IRQ_CONTROL: usize = 9;
 /// Capabilities to the other boot threads come next (ADR-0021): at most `BOOT_THREAD_MAX`, in thread
-/// order, starting here. The slot after the last one is the first free slot.
+/// order, starting here.
 pub const BOOT_THREAD_FIRST: usize = 10;
 pub const BOOT_THREAD_MAX: usize = 4;
+/// Root's own boot `AddressSpace` capability (ADR-0024), always in this fixed slot.
+pub const BOOT_SPACE_SLOT: usize = 14;
 
 /// The highest interrupt number that can be bound (the PLIC enable word covers 1 to 31).
 pub const MAX_IRQ: u32 = 31;
@@ -173,16 +175,18 @@ impl KernelState {
     }
 
     /// Give the root task (thread `root`) its boot capabilities, and tell it where they are in
-    /// registers `a0` to `a3` (ADR-0020):
+    /// registers `a0` to `a3` (ADR-0020, amended by ADR-0024):
     ///
     /// * slots `BOOT_UNTYPED_FIRST` to `BOOT_UNTYPED_FIRST + BOOT_UNTYPED_MAX - 1`: untyped
     ///   capabilities for the largest blocks of free memory, the largest first;
     /// * slot `BOOT_IRQ_CONTROL`: the interrupt control capability;
     /// * from slot `BOOT_THREAD_FIRST`: `Thread` capabilities (all rights) for the other threads
     ///   that exist, at most `BOOT_THREAD_MAX`, in thread order (ADR-0021);
+    /// * slot `BOOT_SPACE_SLOT` (14): the `AddressSpace` capability for root's own boot space
+    ///   with `READ | WRITE` rights (ADR-0024);
     /// * `a0` = how many untyped capabilities, `a1` = the first untyped slot, `a2` = the
-    ///   interrupt control slot, `a3` = the first slot that is still empty, `a4` = how many
-    ///   thread capabilities.
+    ///   interrupt control slot, `a3` = the first slot that is still empty (never 14),
+    ///   `a4` = how many thread capabilities.
     ///
     /// Meant to be called once, at boot, when every block is still in the table as the boot plan
     /// made it: later, objects made by retyping would be given out as well.
@@ -234,11 +238,22 @@ impl KernelState {
                 .insert_root(root, BOOT_THREAD_FIRST + threads, cap);
             threads += 1;
         }
+        let boot_space = crate::caps::Cap {
+            kind: ObjectType::AddressSpace,
+            object: crate::threads::satp_root(self.threads[root].satp),
+            rights: Rights(Rights::READ.0 | Rights::WRITE.0),
+            badge: 0,
+        };
+        let _ = self.caps.insert_root(root, BOOT_SPACE_SLOT, boot_space);
         let x = &mut self.threads[root].frame.x;
         x[10] = given as u64;
         x[11] = BOOT_UNTYPED_FIRST as u64;
         x[12] = BOOT_IRQ_CONTROL as u64;
-        x[13] = (BOOT_THREAD_FIRST + threads) as u64;
+        x[13] = if threads < BOOT_THREAD_MAX {
+            (BOOT_THREAD_FIRST + threads) as u64
+        } else {
+            (BOOT_SPACE_SLOT + 1) as u64
+        };
         x[14] = threads as u64;
     }
 
@@ -1023,6 +1038,14 @@ mod tests {
             k.caps.lookup(0, FREE_SLOT).is_err(),
             "the first free slot is free"
         );
+        let boot = k.caps.lookup(0, BOOT_SPACE_SLOT).unwrap();
+        assert_eq!(
+            (boot.kind, boot.rights),
+            (
+                ObjectType::AddressSpace,
+                Rights(Rights::READ.0 | Rights::WRITE.0)
+            )
+        );
         let x = k.threads[0].frame.x;
         assert_eq!(
             (x[10], x[11], x[12], x[13], x[14]),
@@ -1200,8 +1223,8 @@ mod tests {
         // Nothing above changed anything.
         assert_eq!(
             k.caps.count(),
-            2 + 1 + 1 + 1,
-            "two threads, one untyped, the control, the capability for thread 1"
+            2 + 1 + 1 + 1 + 1,
+            "two threads, one untyped, the control, the capability for thread 1, the boot space"
         );
     }
 
@@ -1245,11 +1268,11 @@ mod tests {
         let mut k = root_kernel();
         let id = k.notifications.create(0x8100_0000).unwrap();
         k.caps
-            .insert_root(0, 14, notification_cap(id, Rights::ALL, 0b100))
+            .insert_root(0, 15, notification_cap(id, Rights::ALL, 0b100))
             .unwrap();
         let c = BOOT_IRQ_CONTROL as u64;
         assert_eq!(irq_get_call(&mut k, c, 7, 11), ERR_OK);
-        call(&mut k, SYS_IRQ_BIND, 11, 14);
+        call(&mut k, SYS_IRQ_BIND, 11, 15);
         assert_eq!(result(&k, 0).0, ERR_OK);
         fire(&mut k, 7);
         assert_eq!(k.notifications.word(id), 0b100);
@@ -1301,9 +1324,66 @@ mod tests {
             .collect();
         assert_eq!(objects, [1, 3, 4, 5]);
         let x = k.threads[0].frame.x;
-        assert_eq!((x[13], x[14]), ((BOOT_THREAD_FIRST + 4) as u64, 4));
-        assert!(k.caps.lookup(0, BOOT_THREAD_FIRST + 4).is_err());
+        assert_eq!((x[13], x[14]), ((BOOT_SPACE_SLOT + 1) as u64, 4));
+        assert!(k.caps.lookup(0, BOOT_SPACE_SLOT + 1).is_err());
+        let boot = k.caps.lookup(0, BOOT_SPACE_SLOT).unwrap();
+        assert_eq!(
+            (boot.kind, boot.object, boot.rights),
+            (
+                ObjectType::AddressSpace,
+                0,
+                Rights(Rights::READ.0 | Rights::WRITE.0)
+            )
+        );
         assert!(k.invariant_holds());
+    }
+
+    #[test]
+    fn boot_slot_14_and_a3_follow_adr_0024_for_zero_to_four_thread_caps() {
+        // Thread 0 is the root task; `other` is the number of other boot threads, 0 to 4.
+        for other in 0..=BOOT_THREAD_MAX {
+            let entries = vec![0x1000; other + 1];
+            let mut k = KernelState::new();
+            k.init(&entries);
+            k.threads[0].satp = crate::sv39::satp_value(0x9000_0000, 1);
+            k.give_boot_caps(0);
+            let x = k.threads[0].frame.x;
+            assert_eq!(x[14], other as u64, "a4 counts the Thread capabilities");
+            let first_empty = if other < BOOT_THREAD_MAX {
+                BOOT_THREAD_FIRST + other
+            } else {
+                BOOT_SPACE_SLOT + 1
+            };
+            assert_eq!(x[13], first_empty as u64, "other = {other}");
+            assert_ne!(x[13], BOOT_SPACE_SLOT as u64, "a3 never names slot 14");
+            // Slots 0 to 13 keep their boot meanings: self, interrupt control and other threads.
+            assert_eq!(k.caps.lookup(0, 0).unwrap().kind, ObjectType::Thread);
+            assert!(
+                (0..other).all(|i| k.caps.lookup(0, BOOT_THREAD_FIRST + i).is_ok()),
+                "other = {other}"
+            );
+            assert_eq!(
+                k.caps.lookup(0, BOOT_IRQ_CONTROL).unwrap().kind,
+                ObjectType::IrqControl
+            );
+            assert!(
+                k.caps.lookup(0, first_empty).is_err(),
+                "a3 is the first empty slot (other = {other})"
+            );
+            let boot = k.caps.lookup(0, BOOT_SPACE_SLOT).unwrap();
+            assert_eq!(
+                (boot.kind, boot.object, boot.rights),
+                (
+                    ObjectType::AddressSpace,
+                    crate::threads::satp_root(k.threads[0].satp),
+                    Rights(Rights::READ.0 | Rights::WRITE.0)
+                ),
+                "slot 14 is root's boot AddressSpace with READ|WRITE"
+            );
+            assert_eq!(boot.object, 0x9000_0000);
+            assert!(k.caps.invariant_holds());
+            assert!(k.invariant_holds());
+        }
     }
 
     #[test]

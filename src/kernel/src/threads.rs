@@ -219,7 +219,7 @@ mod tests {
     const T: u64 = 11;
     const T2: u64 = 12;
     const SPACE: u64 = 13;
-    const EP: u64 = 14;
+    const EP: u64 = 10;
     const PC: u64 = USER_BASE + 0x1000;
     const SP: u64 = USER_BASE + 0x2000;
 
@@ -540,6 +540,30 @@ mod tests {
         assert_eq!(call(&mut k, SYS_CAP_DELETE, [T, 0, 0, 0]), ERR_OK);
         assert_eq!(k.take_dead_space(), Some((1, other)));
         assert_eq!(k.take_dead_space(), None);
+    }
+
+    #[test]
+    fn a_boot_space_is_not_given_back_while_a_live_thread_runs_in_it() {
+        let mut k = kernel();
+        let root_satp = k.threads[0].satp;
+        k.threads[0].state = ThreadState::Dead;
+        // Another boot thread is current in a different space.
+        let other_satp = root_satp + 0x1000;
+        k.threads[1] = Thread::new();
+        k.threads[1].state = ThreadState::Running;
+        k.threads[1].satp = other_satp;
+        k.current = 1;
+        // A thread made from untyped memory still runs in the root boot space.
+        k.threads[2] = Thread::new();
+        k.threads[2].state = ThreadState::Stopped;
+        k.threads[2].base = Some(0x8100_0000);
+        k.threads[2].satp = root_satp;
+        assert_eq!(k.take_dead_space(), None);
+        // Once it is no longer live, the boot space can be given back exactly once.
+        k.threads[2].state = ThreadState::Dead;
+        assert_eq!(k.take_dead_space(), Some((0, root_satp)));
+        assert_eq!(k.take_dead_space(), None);
+        assert_eq!(k.threads[0].satp, 0);
     }
 
     #[test]

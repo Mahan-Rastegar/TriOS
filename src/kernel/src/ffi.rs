@@ -405,8 +405,20 @@ pub unsafe extern "C" fn rust_kernel_init(
     k.init_threads(&inits[..specs.len()]);
     // The untyped blocks are known to the core as objects; no thread holds a capability to them yet.
     k.load_untyped(&(*core::ptr::addr_of!(PLAN)).untyped);
-    // Thread 0 is the root task: it gets the capabilities to the free memory and to interrupts.
+    // Thread 0 is the root task: record its kernel-owned boot space and its kernel-created
+    // level-1 link, then give it the capabilities (slots 0 to 14, ADR-0020, ADR-0024).
     if !specs.is_empty() {
+        let root = aspace::UserSpace::from_satp(inits[0].satp).root;
+        let l1_pte = IdentityMem.read_u64(root + (USER_BASE >> 30) * 8);
+        if l1_pte & sv39::PTE_V == 0 || sv39::is_leaf(l1_pte) {
+            kprintln!("[kernel] thread 0: boot address space has no level-1 table");
+            return NO_THREAD;
+        }
+        let l1 = sv39::pte_pa(l1_pte);
+        if !k.maps.add_boot_space(root, l1) {
+            kprintln!("[kernel] thread 0: cannot record boot address space");
+            return NO_THREAD;
+        }
         k.give_boot_caps(0);
     }
     for (i, spec) in specs.iter().enumerate() {
@@ -479,12 +491,13 @@ pub extern "C" fn rust_kernel_handle_trap(
 /// Called from the trap path only, with supervisor interrupts off (see `kernel()`).
 unsafe fn reap_dead_spaces() {
     while let Some((tid, satp)) = kernel().take_dead_space() {
+        let space = aspace::UserSpace::from_satp(satp);
+        // Remove every capability and record naming the boot space before its page tables are
+        // freed (ADR-0024). Untyped frames and page tables stay with their capabilities; only
+        // the kernel-taken boot frames are returned by `destroy_user_space`.
+        kernel().purge_boot_space(space.root);
         let free_before = frames().free_count();
-        let freed = aspace::destroy_user_space(
-            &mut IdentityMem,
-            frames(),
-            aspace::UserSpace::from_satp(satp),
-        );
+        let freed = aspace::destroy_user_space(&mut IdentityMem, frames(), space);
         let returned = frames().free_count() - free_before;
         let expected = (*core::ptr::addr_of!(SPACE_COST))[tid] as usize;
         *core::ptr::addr_of_mut!(SPACES_FREED) += 1;
