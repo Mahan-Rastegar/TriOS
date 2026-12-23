@@ -22,3 +22,10 @@ ADR-0024 files and specs still show `proposed` pending author/Kernel status upda
 **Next:** human confirmation of the PROPOSED-4-C user-space `unsafe`; start Kernel PROPOSED-4-J and
 Testing PROPOSED-4-H (at most two active agents), then Verification PROPOSED-4-F. Kernel PROPOSED-4-I
 follows PROPOSED-4-F; no branch was pushed or merged.
+
+**Later the same day:** PROPOSED-4-J reported done on `test/root-exit-boot-space-host` (`f52d0d1`): a
+safe `reap_dead_space` helper in `sched.rs` used by production `ffi.rs`, plus the root-exit host test in
+`aspace.rs`, with no new `unsafe`. Atlas re-ran the full CI set on a clean temp checkout integrating
+4-B + 4-C + 4-G + 4-J (369 host tests, smoke, ktest, smp-boot, mem-scale all pass). PROPOSED-4-G is
+closed across 4-G + 4-J; Testing's PROPOSED-4-H branch `test/end-to-end-loader-ktest` is active at
+`f93328e`. Verification can now start PROPOSED-4-F.
