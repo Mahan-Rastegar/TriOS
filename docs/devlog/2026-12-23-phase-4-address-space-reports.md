@@ -45,3 +45,17 @@ status and `ROADMAP-PLAN.md` now record that no stop-and-ask remains on 4-C; the
 (`fef475c`) + 4-C (`9441842`) + 4-G (`f93328e`) + 4-J (`f52d0d1`) has passed the full CI set and is
 ready for external review before any merge recommendation. Still awaiting the active PROPOSED-4-H
 (Testing) and PROPOSED-4-I (Kernel) reports; no branch was pushed or merged.
+
+**Later:** Kernel delivered the PROPOSED-4-I report on branch `docs/phase-4-specs-adr-0024` at commit
+`27e6297` (based on `9441842`): eight `docs/spec/*.md` files changed (147 insertions, 43 deletions), no
+code/tests/ABI, `git diff --check` clean, `make license-check` passes (`spdx: OK`). The spec updates
+record ADR-0023/0024 as accepted, fix the slot-0 self-capability contradiction, describe slot 14/`a3`,
+the reserved `0x4000_0000..=0x401F_FFFF` range in root's boot space, boot-space cleanup and the trusted
+loader's unmap + `fence.i` ordering, and remove stale notes in `ipc.md`, `faults.md` and
+`syscall-abi.md`. Atlas returned the report for one correction before done: `docs/spec/capabilities.md`
+and `docs/spec/address-spaces.md` state that slot 14 is "always" root's capability / "never a free
+slot", contradicting ADR-0024 point 5 and the specs' own deletion/revocation text — the statements must
+be scoped to boot entry, after which root may delete, revoke, copy or give the capability and reuse
+the slot. PROPOSED-4-H remains open on Testing branch `test/end-to-end-loader-ktest` at `f93328e` with
+no new commit or report yet. No branch was pushed or merged; external review remains to be run for the
+mergeable branches once 4-I is corrected.
