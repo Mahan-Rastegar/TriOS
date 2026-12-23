@@ -154,47 +154,51 @@ user_ktest_check:
 
     /*
      * 8-23: address spaces and mapping (ADR-0022) on the real page tables. This thread is the root
-     * task: slot 1 is its largest untyped block, slots 7 and 8 its two smallest (given up here to
-     * make room), slots 14 and 15 are free. Kinds: 2 frame, 8 page table, 9 address space.
+     * task: slot 1 is its largest untyped block, slots 6, 7 and 8 its three smallest (given up
+     * here to make room), slot 14 is its own boot AddressSpace (ADR-0024) and slot 15 is the only
+     * other free slot. Kinds: 2 frame, 8 page table, 9 address space.
      * Nothing runs in the space; a write the kernel's record does not allow stops the kernel.
      */
+    li      a7, SYS_CAP_DELETE
+    li      a0, 6
+    ecall
     li      a7, SYS_CAP_DELETE
     li      a0, 7
     ecall
     li      a7, SYS_CAP_DELETE
     li      a0, 8
     ecall
-    CALL 8,  ERR_OK,         SYS_UNTYPED_RETYPE, 1, 9, 12, 14      /* address space */
+    CALL 8,  ERR_OK,         SYS_UNTYPED_RETYPE, 1, 9, 12, 15      /* address space */
     CALL 9,  ERR_OK,         SYS_UNTYPED_RETYPE, 1, 8, 12, 7       /* level-1 table */
-    CALL 10, ERR_OK,         SYS_PT_MAP,    7, 14, 0x40000000, 1
+    CALL 10, ERR_OK,         SYS_PT_MAP,    7, 15, 0x40000000, 1
     CALL 11, ERR_OK,         SYS_UNTYPED_RETYPE, 1, 8, 12, 8       /* level-0 table */
-    CALL 12, ERR_OK,         SYS_PT_MAP,    8, 14, 0x40000000, 0
-    CALL 13, ERR_OK,         SYS_UNTYPED_RETYPE, 1, 2, 12, 15      /* frame */
-    CALL 14, ERR_OK,         SYS_FRAME_MAP, 15, 14, 0x40003000, 3  /* read, write */
-    CALL 15, ERR_MAPPED,     SYS_FRAME_MAP, 15, 14, 0x40003000, 1
-    CALL 16, ERR_OK,         SYS_FRAME_UNMAP, 14, 0x40003000
-    CALL 17, ERR_OK,         SYS_FRAME_MAP, 15, 14, 0x40003000, 1
-    CALL 18, ERR_OK,         SYS_CAP_DELETE, 15                    /* takes the page with it */
-    CALL 19, ERR_NOT_MAPPED, SYS_FRAME_UNMAP, 14, 0x40003000
+    CALL 12, ERR_OK,         SYS_PT_MAP,    8, 15, 0x40000000, 0
+    CALL 13, ERR_OK,         SYS_UNTYPED_RETYPE, 1, 2, 12, 6       /* frame */
+    CALL 14, ERR_OK,         SYS_FRAME_MAP, 6, 15, 0x40003000, 3  /* read, write */
+    CALL 15, ERR_MAPPED,     SYS_FRAME_MAP, 6, 15, 0x40003000, 1
+    CALL 16, ERR_OK,         SYS_FRAME_UNMAP, 15, 0x40003000
+    CALL 17, ERR_OK,         SYS_FRAME_MAP, 6, 15, 0x40003000, 1
+    CALL 18, ERR_OK,         SYS_CAP_DELETE, 6                     /* takes the page with it */
+    CALL 19, ERR_NOT_MAPPED, SYS_FRAME_UNMAP, 15, 0x40003000
     CALL 20, ERR_OK,         SYS_CAP_DELETE, 8                     /* takes the table with it */
-    CALL 21, ERR_NOT_MAPPED, SYS_PT_UNMAP,  14, 0x40000000, 0
-    CALL 22, ERR_OK,         SYS_PT_UNMAP,  14, 0x40000000, 1
+    CALL 21, ERR_NOT_MAPPED, SYS_PT_UNMAP,  15, 0x40000000, 0
+    CALL 22, ERR_OK,         SYS_PT_UNMAP,  15, 0x40000000, 1
     CALL 23, ERR_OK,         SYS_CAP_REVOKE, 1                     /* gives the memory back */
 
     /*
      * 24-35: threads from untyped memory (ADR-0023). Kind 3, size bits 10.
      * First a thread in this address space, which writes a word this thread then reads.
      */
-    CALL 24, ERR_OK,          SYS_UNTYPED_RETYPE, 1, 3, 10, 14
-    CALL 25, ERR_INVALID_ARG, SYS_THREAD_RESUME, 14                /* not configured */
+    CALL 24, ERR_OK,          SYS_UNTYPED_RETYPE, 1, 3, 10, 15
+    CALL 25, ERR_INVALID_ARG, SYS_THREAD_RESUME, 15               /* not configured */
     li      a7, SYS_THREAD_CONFIGURE
-    li      a0, 14
+    li      a0, 15
     li      a1, -1                  /* this address space */
     lla     a2, user_ktest_child
     li      a3, 0
     ecall
     EXPECT_RESULT 26, ERR_OK, 0
-    CALL 27, ERR_OK,          SYS_THREAD_RESUME, 14
+    CALL 27, ERR_OK,          SYS_THREAD_RESUME, 15
     li      s5, 0x40100040          /* a word in this thread's data page */
     li      s6, 0x5A5A
     li      s4, 100
@@ -211,19 +215,136 @@ user_ktest_check:
      * shows that the kernel runs on the new root table (its own entries are there) and that the
      * user part is empty. scripts/ktest.sh checks the fault.
      */
-    CALL 29, ERR_OK,          SYS_UNTYPED_RETYPE, 1, 9, 12, 15
-    CALL 30, ERR_OK,          SYS_UNTYPED_RETYPE, 1, 3, 10, 7
-    CALL 31, ERR_OK,          SYS_THREAD_CONFIGURE, 7, 15, 0x40000000, 0
-    CALL 32, ERR_OK,          SYS_THREAD_RESUME, 7
+    CALL 29, ERR_OK,          SYS_UNTYPED_RETYPE, 1, 9, 12, 7
+    CALL 30, ERR_OK,          SYS_UNTYPED_RETYPE, 1, 3, 10, 8
+    CALL 31, ERR_OK,          SYS_THREAD_CONFIGURE, 8, 7, 0x40000000, 0
+    CALL 32, ERR_OK,          SYS_THREAD_RESUME, 8
     li      s4, 6
 7:  li      a7, SYS_YIELD
     ecall
     addi    s4, s4, -1
     bnez    s4, 7b
     CALL 33, ERR_OK,          SYS_CAP_REVOKE, 1                    /* both threads go */
-    CALL 34, ERR_EMPTY_SLOT,  SYS_THREAD_RESUME, 14
-    CALL 35, ERR_OK,          SYS_UNTYPED_RETYPE, 1, 3, 10, 14     /* and there is room again */
+    CALL 34, ERR_EMPTY_SLOT,  SYS_THREAD_RESUME, 15
+    CALL 35, ERR_OK,          SYS_UNTYPED_RETYPE, 1, 3, 10, 15     /* and there is room again */
     CALL 36, ERR_OK,          SYS_CAP_REVOKE, 1
+
+    /*
+     * 37-78: ADR-0024. Slot 14 is this thread's own boot address space, so the boot ELF and stack
+     * range 0x40000000-0x401fffff is reserved against link, map, unmap and unlink in it, while
+     * 0x40200000 and above is free; a retyped space is not reserved at all. Then the boot
+     * capability and every copy of it go away and the space, and this program, stay. Slots 6, 7,
+     * 8 and 15 are free here (checks 8-36 left them so).
+     */
+    li      s7, 0x40100000          /* the data page: no refused call may change it */
+    ld      s8, 0(s7)
+    CALL 37, ERR_OK,          SYS_UNTYPED_RETYPE, 1, 2, 12, 6   /* frame */
+    CALL 38, ERR_OK,          SYS_UNTYPED_RETYPE, 1, 8, 12, 7   /* level-0 table */
+    CALL 39, ERR_OK,          SYS_UNTYPED_RETYPE, 1, 8, 12, 8   /* level-1 table */
+
+    /* map and unmap inside the reserved range: refused */
+    CALL 40, ERR_INVALID_ARG, SYS_FRAME_MAP,  6, 14, 0x40100000, 3
+    CALL 41, ERR_INVALID_ARG, SYS_FRAME_MAP,  6, 14, 0x40000000, 3
+    CALL 42, ERR_INVALID_ARG, SYS_FRAME_UNMAP, 14, 0x40100000
+    /* unlink inside the reserved range: refused, before anything is looked up */
+    CALL 43, ERR_INVALID_ARG, SYS_PT_UNMAP,   14, 0x40100000, 0
+    CALL 44, ERR_INVALID_ARG, SYS_PT_UNMAP,   14, 0x40000000, 1
+    /* link inside the reserved range: refused */
+    CALL 45, ERR_INVALID_ARG, SYS_PT_MAP,     7, 14, 0x40080000, 0
+    CALL 46, ERR_INVALID_ARG, SYS_PT_MAP,     8, 14, 0x40000000, 1
+    /*
+     * The kernel-created level-1 link has no page-table capability, so it cannot be unlinked at
+     * any address: 0x40200000 is past the reserved range and still names that same link.
+     */
+    CALL 47, ERR_INVALID_ARG, SYS_PT_UNMAP,   14, 0x40200000, 1
+    ld      t1, 0(s7)
+    beq     t1, s8, 8f
+    FAIL    48
+8:
+
+    /* Free from 0x40200000 up: link, map, use, unmap and unlink in the same space. */
+    CALL 49, ERR_OK,          SYS_PT_MAP,     7, 14, 0x40200000, 0
+    CALL 50, ERR_OK,          SYS_FRAME_MAP,  6, 14, 0x40200000, 3
+    li      t1, 0x40200000
+    li      t2, 0x5C5C
+    sd      t2, 0(t1)
+    ld      t3, 0(t1)
+    EXPECT_REG 51, t3, 0x5C5C
+    CALL 52, ERR_OK,          SYS_FRAME_UNMAP, 14, 0x40200000
+    CALL 53, ERR_OK,          SYS_PT_UNMAP,   14, 0x40200000, 0
+
+    /* The same range in a retyped address space: not reserved, it works normally. */
+    CALL 54, ERR_OK,          SYS_UNTYPED_RETYPE, 1, 9, 12, 15  /* a new address space */
+    CALL 55, ERR_OK,          SYS_PT_MAP,     8, 15, 0x40000000, 1
+    CALL 56, ERR_OK,          SYS_PT_MAP,     7, 15, 0x40000000, 0
+    CALL 57, ERR_OK,          SYS_FRAME_MAP,  6, 15, 0x40100000, 3
+    CALL 58, ERR_OK,          SYS_FRAME_UNMAP, 15, 0x40100000
+    CALL 59, ERR_OK,          SYS_PT_UNMAP,   15, 0x40000000, 0
+    CALL 60, ERR_OK,          SYS_PT_UNMAP,   15, 0x40000000, 1
+    CALL 61, ERR_OK,          SYS_CAP_DELETE, 15                 /* the space: nothing runs in it */
+
+    /* Copies of the boot capability, here and in another thread's table: revoke takes them all. */
+    CALL 62, ERR_OK,          SYS_CAP_COPY,   14, 15, 15
+    CALL 63, ERR_OK,          SYS_CAP_GIVE,   11, 15, 1, 15      /* thread 2, slot 1 */
+    CALL 64, ERR_OK,          SYS_CAP_REVOKE, 14
+    CALL 65, ERR_EMPTY_SLOT,  SYS_CAP_INFO,   15                 /* the copy here is gone */
+    CALL 66, ERR_OK,          SYS_CAP_GIVE,   11, 14, 1, 15      /* and so is the one there */
+    CALL 67, ERR_OK,          SYS_CAP_REVOKE, 14
+
+    /*
+     * A live thread that runs in the boot space, then the last capability that names it goes.
+     * The space and the kernel's level-1 table must stay in MapState, or this thread dies with it.
+     */
+    CALL 68, ERR_OK,          SYS_UNTYPED_RETYPE, 1, 3, 10, 15
+    li      a7, SYS_THREAD_CONFIGURE
+    li      a0, 15
+    li      a1, 14                  /* this boot address space */
+    lla     a2, user_ktest_child2
+    li      a3, 0
+    ecall
+    EXPECT_RESULT 69, ERR_OK, 0
+    li      s5, 0x40100048          /* the word the child keeps moving */
+    sd      zero, 0(s5)
+    CALL 70, ERR_OK,          SYS_THREAD_RESUME, 15
+    li      s4, 100
+9:  li      a7, SYS_YIELD
+    ecall
+    ld      t1, 0(s5)
+    bnez    t1, 10f
+    addi    s4, s4, -1
+    bnez    s4, 9b
+    FAIL    71
+10:
+
+    /* The boot capability, then none: root keeps running either way. */
+    li      a7, SYS_CAP_INFO
+    li      a0, 14
+    ecall
+    EXPECT_RESULT 72, ERR_OK, 777    /* AddressSpace, READ|WRITE (ADR-0024) */
+    CALL 73, ERR_OK,          SYS_CAP_DELETE, 14
+    CALL 74, ERR_EMPTY_SLOT,  SYS_CAP_INFO,   14
+    ld      s6, 0(s5)               /* what the counter said before the collect */
+    CALL 75, ERR_OK,          SYS_CAP_DELETE, 7  /* any capability runs MapState::collect */
+    li      s4, 100
+11: li      a7, SYS_YIELD
+    ecall
+    ld      t1, 0(s5)
+    sub     t2, t1, s6
+    li      t3, 3
+    bge     t2, t3, 12f             /* the child is still running */
+    addi    s4, s4, -1
+    bnez    s4, 11b
+    FAIL    76
+12:
+
+    /* Root, its registers and its data page are intact. */
+    li      a7, SYS_GETTID
+    ecall
+    EXPECT_RESULT 77, ERR_OK, 0
+    ld      t1, 0(s7)
+    beq     t1, s8, 13f
+    FAIL    78
+13:
 
     /* all checks passed */
     li      a7, SYS_KTEST_DONE
@@ -240,6 +361,22 @@ user_ktest_child:
     li      a0, 0
     ecall
     j       .
+
+/*
+ * Started by the checker in the checker's own boot address space (ADR-0024) and never exits: it
+ * moves a word on every turn so the checker can tell that it is still running after the last
+ * capability that names the boot space has been deleted.
+ */
+user_ktest_child2:
+    li      t0, 0x40100048
+    li      t1, 0x1000
+    sd      t1, 0(t0)
+1:  ld      t2, 0(t0)
+    addi    t2, t2, 1
+    sd      t2, 0(t0)
+    li      a7, SYS_YIELD
+    ecall
+    j       1b
 
 user_ktest_fault:
     .word   0x00000000          /* illegal instruction */
