@@ -217,9 +217,12 @@ pub fn destroy_user_space<M: PhysMem, F: FrameSource>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::caps::{frame_object, Cap, ObjectType, Rights};
     use crate::frames::FrameAllocator;
     use crate::layout::{build_kernel_map, ImageLayout};
+    use crate::mapping::{self, Mapping, MAP_R};
     use crate::regions::Range;
+    use crate::sched::{Event, KernelState};
     use crate::testutil::SimMem;
 
     /// End of a 16 MiB RAM that starts at 0x8000_0000.
@@ -507,6 +510,150 @@ mod tests {
         // The root frame is already free and its slot is cleared: nothing else is freed.
         assert_eq!(destroy_user_space(&mut mem, &mut *fa, a), 0);
         assert_eq!(fa.free_count(), free_after);
+    }
+
+    #[test]
+    fn boot_space_cleanup_runs_before_destroy_and_returns_only_kernel_pool_frames() {
+        let (mut mem, mut fa, kroot) = kernel();
+        let (bytes, _) = program();
+        let before = fa.free_count();
+        let (space, _) = build_user_space_elf(&mut mem, &mut *fa, kroot, &bytes, 1).unwrap();
+        let after_build = fa.free_count();
+        assert_eq!(after_build, before - PROGRAM_FRAMES);
+
+        let boot_l1_pte = mem.read_u64(space.root + (USER_BASE >> 30) * 8);
+        assert_ne!(boot_l1_pte & sv39::PTE_V, 0);
+        let boot_l1 = sv39::pte_pa(boot_l1_pte);
+        let mut k = KernelState::new();
+        assert!(k.maps.add_boot_space(space.root, boot_l1));
+        // Untyped memory outside the kernel's frame pool: a table and a frame.
+        const USER_L0: u64 = 0x9000_0000;
+        const USER_PAGE: u64 = 0x9000_1000;
+        assert!(k.maps.add_table(USER_L0));
+        assert!(k
+            .caps
+            .insert_root(
+                0,
+                crate::notify::BOOT_SPACE_SLOT,
+                Cap {
+                    kind: ObjectType::AddressSpace,
+                    object: space.root,
+                    rights: Rights(Rights::READ.0 | Rights::WRITE.0),
+                    badge: 0,
+                },
+            )
+            .is_ok());
+        assert!(k
+            .caps
+            .copy((0, crate::notify::BOOT_SPACE_SLOT), (1, 3), Rights::READ,)
+            .is_ok());
+        assert!(k
+            .caps
+            .insert_root(
+                0,
+                1,
+                Cap {
+                    kind: ObjectType::PageTable,
+                    object: USER_L0,
+                    rights: Rights::ALL,
+                    badge: 0,
+                },
+            )
+            .is_ok());
+        assert!(k
+            .caps
+            .insert_root(
+                0,
+                2,
+                Cap {
+                    kind: ObjectType::Frame,
+                    object: frame_object(USER_PAGE, 12),
+                    rights: Rights::ALL,
+                    badge: 0,
+                },
+            )
+            .is_ok());
+        assert_eq!(
+            k.maps
+                .link(USER_L0, space.root, mapping::BOOT_RESERVED_END, 0),
+            Ok(mapping::Link {
+                space: space.root,
+                va: mapping::BOOT_RESERVED_END,
+                level: 0,
+            })
+        );
+        let m = Mapping {
+            space: space.root,
+            va: mapping::BOOT_RESERVED_END,
+            frame: USER_PAGE,
+            size: mapping::PAGE,
+            perm: MAP_R,
+            cap: crate::caps::CapSpace::index_of(0, 2).unwrap(),
+        };
+        assert_eq!(k.maps.map(m), Ok(()));
+        assert!(mapping::apply(
+            &mut mem,
+            kroot,
+            Event::LinkTable {
+                root: space.root,
+                va: mapping::BOOT_RESERVED_END,
+                level: 0,
+                table: USER_L0,
+            }
+        ));
+        assert!(mapping::apply(
+            &mut mem,
+            kroot,
+            Event::MapPage {
+                root: space.root,
+                va: mapping::BOOT_RESERVED_END,
+                pa: USER_PAGE,
+                size: mapping::PAGE,
+                perm: MAP_R,
+            }
+        ));
+        assert!(sv39::translate(&mem, space.root, USER_BASE).is_some());
+        assert!(sv39::translate(&mem, space.root, mapping::BOOT_RESERVED_END).is_some());
+        assert!(k.maps.backed_by(&k.caps));
+
+        // Cleanup first: capabilities and records go, but the untyped objects stay and no
+        // untyped frame or table is returned to the pool.
+        k.purge_boot_space(space.root);
+        assert!(!k
+            .caps
+            .any(|c| c.kind == ObjectType::AddressSpace && c.object == space.root));
+        assert!(k.caps.lookup(0, crate::notify::BOOT_SPACE_SLOT).is_err());
+        assert!(k.caps.lookup(1, 3).is_err());
+        assert_eq!(k.caps.lookup(0, 1).unwrap().kind, ObjectType::PageTable);
+        assert_eq!(k.caps.lookup(0, 2).unwrap().kind, ObjectType::Frame);
+        assert!(!k.maps.is_space(space.root));
+        assert_eq!(k.maps.mapping_count(), 0);
+        assert_eq!(k.maps.link_of(USER_L0), None);
+        assert!(!k.maps.has_removals());
+        assert!(k.maps.invariant_holds());
+        assert!(k.maps.backed_by(&k.caps));
+        assert_eq!(fa.free_count(), after_build, "purge frees no frames");
+        assert_ne!(mem.read_u64(USER_L0) & sv39::PTE_V, 0);
+
+        // Then normal boot-space destruction returns exactly the kernel's boot frames, once.
+        assert_eq!(
+            destroy_user_space(&mut mem, &mut *fa, space),
+            PROGRAM_FRAMES
+        );
+        assert_eq!(fa.free_count(), after_build + PROGRAM_FRAMES);
+        assert_eq!(fa.free_count(), before);
+        assert!(fa.invariant_holds());
+        assert!(sv39::translate(&mem, space.root, USER_BASE).is_none());
+        assert!(sv39::translate(&mem, space.root, mapping::BOOT_RESERVED_END).is_none());
+        assert_eq!(destroy_user_space(&mut mem, &mut *fa, space), 0);
+        assert_eq!(fa.free_count(), before);
+        // The untyped capabilities and memory were not touched by destruction.
+        assert_eq!(k.caps.lookup(0, 1).unwrap().object, USER_L0);
+        assert_eq!(
+            k.caps.lookup(0, 2).unwrap().object,
+            frame_object(USER_PAGE, 12)
+        );
+        assert_ne!(mem.read_u64(USER_L0) & sv39::PTE_V, 0);
     }
 
     #[test]

@@ -289,6 +289,23 @@ impl CapSpace {
         Ok(())
     }
 
+    /// Remove every capability in every table that names `(kind, object)` (a boot-space cleanup:
+    /// no capability may name a boot address space once it is being freed). Children of a removed
+    /// capability become children of its parent, as with `delete`. Returns how many were removed.
+    pub fn purge(&mut self, kind: ObjectType, object: u64) -> usize {
+        let mut removed = 0;
+        for i in 0..MAX_CAPS {
+            if self.slots[i]
+                .cap
+                .is_some_and(|c| c.kind == kind && c.object == object)
+                && self.delete(i / CSLOTS, i % CSLOTS).is_ok()
+            {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
     /// Remove the capability in a slot. Capabilities derived from it stay, and become children of
     /// its parent, so nothing is left pointing at an empty slot.
     pub fn delete(&mut self, space: usize, slot: usize) -> Result<(), CapError> {
@@ -872,6 +889,34 @@ mod tests {
         c.insert_root(2, 2, frame_cap(0x8000_0000, 12, Rights(3)))
             .unwrap();
         assert!(c.any(|x| x.kind == ObjectType::Frame));
+    }
+
+    #[test]
+    fn purge_removes_every_matching_capability_in_every_table_and_nothing_else() {
+        let mut c = CapSpace::new();
+        let space = |object| Cap {
+            kind: ObjectType::AddressSpace,
+            object,
+            rights: Rights(Rights::READ.0 | Rights::WRITE.0),
+            badge: 0,
+        };
+        c.insert_root(0, 1, space(0x9000)).unwrap();
+        c.copy((0, 1), (0, 2), Rights::READ).unwrap();
+        c.copy((0, 2), (3, 4), Rights::READ).unwrap();
+        c.insert_root(2, 0, space(0xa000)).unwrap();
+        c.insert_root(1, 0, frame_cap(0x8000_0000, 12, Rights::ALL))
+            .unwrap();
+        assert!(c.invariant_holds());
+
+        assert_eq!(c.purge(ObjectType::AddressSpace, 0x9000), 3);
+        assert!(c.lookup(0, 1).is_err());
+        assert!(c.lookup(0, 2).is_err());
+        assert!(c.lookup(3, 4).is_err());
+        assert_eq!(c.lookup(2, 0).unwrap().object, 0xa000);
+        assert_eq!(c.lookup(1, 0).unwrap().kind, ObjectType::Frame);
+        assert!(c.invariant_holds());
+        assert_eq!(c.purge(ObjectType::AddressSpace, 0x9000), 0);
+        assert_eq!(c.count(), 2);
     }
 
     #[test]

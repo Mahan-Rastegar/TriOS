@@ -28,6 +28,10 @@ const MAX_REMOVALS: usize = MAX_MAPS + MAX_TABLES;
 pub const PAGE: u64 = 1 << 12;
 /// What one level-0 table covers, and the size of a large page.
 pub const LARGE: u64 = 1 << 21;
+/// First address in a boot space that its boot capability may map (ADR-0024). The boot image's
+/// ELF and stack range `USER_BASE..BOOT_RESERVED_END` is reserved against mapping calls in the
+/// root task's boot space only.
+pub const BOOT_RESERVED_END: u64 = 0x4020_0000;
 
 /// Rights asked for in `SYS_FRAME_MAP`.
 pub const MAP_R: u64 = 1;
@@ -53,10 +57,21 @@ pub struct Link {
     pub level: u8,
 }
 
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+struct Space {
+    base: u64,
+    /// Root's kernel-owned boot space: kept in `MapState` regardless of capabilities and freed
+    /// only through boot-space cleanup before `destroy_user_space` (ADR-0024).
+    boot: bool,
+}
+
 #[derive(Copy, Clone)]
 struct Table {
     base: u64,
     link: Option<Link>,
+    /// The kernel-created level-1 table of a boot space. It has no `PageTable` capability,
+    /// survives `collect`, and its link cannot be unlinked (ADR-0024).
+    kernel: bool,
 }
 
 /// One page mapped in an address space.
@@ -77,7 +92,7 @@ pub struct Mapping {
 
 /// The kernel's record of address spaces, their tables and their pages.
 pub struct MapState {
-    spaces: [Option<u64>; MAX_SPACES],
+    spaces: [Option<Space>; MAX_SPACES],
     tables: [Option<Table>; MAX_TABLES],
     maps: [Option<Mapping>; MAX_MAPS],
     removals: [Option<Removal>; MAX_REMOVALS],
@@ -122,7 +137,7 @@ impl MapState {
     pub fn add_space(&mut self, base: u64) -> bool {
         match self.spaces.iter_mut().find(|s| s.is_none()) {
             Some(s) => {
-                *s = Some(base);
+                *s = Some(Space { base, boot: false });
                 true
             }
             None => false,
@@ -133,15 +148,54 @@ impl MapState {
     pub fn add_table(&mut self, base: u64) -> bool {
         match self.tables.iter_mut().find(|t| t.is_none()) {
             Some(t) => {
-                *t = Some(Table { base, link: None });
+                *t = Some(Table {
+                    base,
+                    link: None,
+                    kernel: false,
+                });
                 true
             }
             None => false,
         }
     }
 
+    /// Record root's kernel-owned boot space and its kernel-created level-1 table, linked at the
+    /// start of the user window (ADR-0024). Unlike a retyped space or table, neither needs a
+    /// capability to stay in the record. Returns `false` (changing nothing) when full or when
+    /// either address is already recorded.
+    pub fn add_boot_space(&mut self, base: u64, l1: u64) -> bool {
+        if self.is_space(base) || self.table(l1).is_some() {
+            return false;
+        }
+        let Some(si) = self.spaces.iter().position(Option::is_none) else {
+            return false;
+        };
+        let Some(ti) = self.tables.iter().position(Option::is_none) else {
+            return false;
+        };
+        self.spaces[si] = Some(Space { base, boot: true });
+        self.tables[ti] = Some(Table {
+            base: l1,
+            link: Some(Link {
+                space: base,
+                va: USER_BASE,
+                level: 1,
+            }),
+            kernel: true,
+        });
+        true
+    }
+
+    /// Whether `base` is a kernel-owned boot address space.
+    pub fn is_boot_space(&self, base: u64) -> bool {
+        self.spaces
+            .iter()
+            .flatten()
+            .any(|s| s.boot && s.base == base)
+    }
+
     pub fn is_space(&self, base: u64) -> bool {
-        self.spaces.contains(&Some(base))
+        self.spaces.iter().flatten().any(|s| s.base == base)
     }
 
     fn table(&self, base: u64) -> Option<Table> {
@@ -183,6 +237,12 @@ impl MapState {
         self.maps.iter().flatten().count()
     }
 
+    /// Whether `[va, va + size)` touches the boot ELF/stack range reserved in root's boot
+    /// address space only (ADR-0024). Other spaces, including other boot spaces, are unaffected.
+    fn reserved(&self, space: u64, va: u64, size: u64) -> bool {
+        self.is_boot_space(space) && va < BOOT_RESERVED_END && va.saturating_add(size) > USER_BASE
+    }
+
     /// Link the table at `table` into `space` at `va`.
     pub fn link(&mut self, table: u64, space: u64, va: u64, level: u64) -> Result<Link, u64> {
         if level > 1 {
@@ -195,6 +255,9 @@ impl MapState {
             LARGE
         };
         if !(USER_BASE..USER_LIMIT).contains(&va) || va & (span - 1) != 0 {
+            return Err(ERR_INVALID_ARG);
+        }
+        if self.reserved(space, va, span) {
             return Err(ERR_INVALID_ARG);
         }
         let Some(t) = self.table(table) else {
@@ -230,15 +293,25 @@ impl MapState {
         if !(USER_BASE..USER_LIMIT).contains(&va) {
             return Err(ERR_INVALID_ARG);
         }
-        let Some(base) = self.table_at(space, va, level) else {
-            return Err(ERR_NOT_MAPPED);
-        };
-        let link = self.link_of(base).ok_or(ERR_NOT_MAPPED)?;
         let span = if level == 1 {
             USER_LIMIT - USER_BASE
         } else {
             LARGE
         };
+        if self.reserved(space, va, span) {
+            return Err(ERR_INVALID_ARG);
+        }
+        let Some(base) = self.table_at(space, va, level) else {
+            return Err(ERR_NOT_MAPPED);
+        };
+        let Some(t) = self.table(base) else {
+            return Err(ERR_NOT_MAPPED);
+        };
+        // The kernel-created boot link has no `PageTable` capability and cannot be unlinked.
+        if t.kernel {
+            return Err(ERR_INVALID_ARG);
+        }
+        let link = t.link.ok_or(ERR_NOT_MAPPED)?;
         let used = self
             .maps
             .iter()
@@ -273,6 +346,9 @@ impl MapState {
             return Err(ERR_INVALID_ARG);
         }
         let level = if m.size == PAGE { 0 } else { 1 };
+        if self.reserved(m.space, m.va, m.size) {
+            return Err(ERR_INVALID_ARG);
+        }
         if self.table_at(m.space, m.va, level).is_none() {
             return Err(ERR_NO_TABLE);
         }
@@ -297,6 +373,9 @@ impl MapState {
 
     /// Forget the page that starts at `va` in `space`.
     pub fn unmap(&mut self, space: u64, va: u64) -> Result<Mapping, u64> {
+        if self.reserved(space, va, 1) {
+            return Err(ERR_INVALID_ARG);
+        }
         for s in &mut self.maps {
             if let Some(m) = *s {
                 if m.space == space && m.va == va {
@@ -318,12 +397,16 @@ impl MapState {
     /// all be done before user code runs again.
     pub fn collect(&mut self, caps: &CapSpace) {
         for i in 0..MAX_SPACES {
-            let Some(base) = self.spaces[i] else {
+            let Some(space) = self.spaces[i] else {
                 continue;
             };
-            if caps.any(|c| c.kind == ObjectType::AddressSpace && c.object == base) {
+            // The kernel-owned boot space stays recorded independently of capabilities.
+            if space.boot
+                || caps.any(|c| c.kind == ObjectType::AddressSpace && c.object == space.base)
+            {
                 continue;
             }
+            let base = space.base;
             // Nobody can run in it, so its tables need no writes.
             self.spaces[i] = None;
             for m in &mut self.maps {
@@ -344,7 +427,8 @@ impl MapState {
                 let Some(t) = self.tables[i] else {
                     continue;
                 };
-                if t.link.map(|l| l.level) != level
+                if t.kernel
+                    || t.link.map(|l| l.level) != level
                     || caps.any(|c| c.kind == ObjectType::PageTable && c.object == t.base)
                 {
                     continue;
@@ -421,21 +505,56 @@ impl MapState {
         })
     }
 
-    /// Whether every record still has the capability that keeps it.
+    /// Whether every record still has the capability that keeps it. Root's kernel-owned boot
+    /// space and its kernel-created level-1 table are exempt (ADR-0024): they stay recorded even
+    /// when no capability names them.
     pub fn backed_by(&self, caps: &CapSpace) -> bool {
-        self.spaces
-            .iter()
-            .flatten()
-            .all(|&base| caps.any(|c| c.kind == ObjectType::AddressSpace && c.object == base))
-            && self
-                .tables
-                .iter()
-                .flatten()
-                .all(|t| caps.any(|c| c.kind == ObjectType::PageTable && c.object == t.base))
-            && self.maps.iter().flatten().all(|m| {
-                caps.at(m.cap)
-                    .is_some_and(|c| c.kind == ObjectType::Frame && frame_base(c.object) == m.frame)
-            })
+        self.spaces.iter().flatten().all(|s| {
+            s.boot || caps.any(|c| c.kind == ObjectType::AddressSpace && c.object == s.base)
+        }) && self.tables.iter().flatten().all(|t| {
+            t.kernel || caps.any(|c| c.kind == ObjectType::PageTable && c.object == t.base)
+        }) && self.maps.iter().flatten().all(|m| {
+            caps.at(m.cap)
+                .is_some_and(|c| c.kind == ObjectType::Frame && frame_base(c.object) == m.frame)
+        })
+    }
+
+    /// Remove every mapping and the space record naming `space`, and unlink every table linked
+    /// into it, before a kernel-owned boot address space is freed (ADR-0024). No page-table write
+    /// is queued and no frame or page table is returned here: the space is about to be destroyed.
+    /// A table that still has a `PageTable` capability keeps its record with no link, so its
+    /// untyped memory and capability stay usable; a table with no capability (the kernel-created
+    /// boot table) is forgotten. Returns how many records were removed or unlinked.
+    pub fn remove_space_records(&mut self, space: u64, caps: &CapSpace) -> usize {
+        let mut removed = 0;
+        for s in &mut self.spaces {
+            if s.is_some_and(|s| s.base == space) {
+                *s = None;
+                removed += 1;
+            }
+        }
+        for t in &mut self.tables {
+            let Some(table) = t else {
+                continue;
+            };
+            if !table.link.is_some_and(|l| l.space == space) {
+                continue;
+            }
+            let held = !table.kernel
+                && caps.any(|c| c.kind == ObjectType::PageTable && c.object == table.base);
+            table.link = None;
+            removed += 1;
+            if !held {
+                *t = None;
+            }
+        }
+        for m in &mut self.maps {
+            if m.is_some_and(|m| m.space == space) {
+                *m = None;
+                removed += 1;
+            }
+        }
+        removed
     }
 
     /// Internal consistency of the record.
@@ -654,6 +773,15 @@ impl KernelState {
             _ => Err(ERR_INVALID_ARG),
         }
     }
+
+    /// Remove every capability naming the boot address space `space` in every thread's table,
+    /// and every `MapState` mapping, linked table and space record naming it, before the kernel
+    /// frees that space (ADR-0024). Capabilities to frames and page tables made from untyped
+    /// memory are left alone, together with their memory; their table records become unlinked.
+    pub fn purge_boot_space(&mut self, space: u64) {
+        self.caps.purge(ObjectType::AddressSpace, space);
+        self.maps.remove_space_records(space, &self.caps);
+    }
 }
 
 #[cfg(test)]
@@ -676,8 +804,16 @@ mod tests {
     const SPACE: u64 = 11;
     const L1: u64 = 12;
     const L0: u64 = 13;
-    const FRAME: u64 = 14;
+    const FRAME: u64 = 8;
     const SPARE: u64 = 15;
+    const BOOT_ROOT_PA: u64 = 0x9000_0000;
+    const BOOT_L1_PA: u64 = 0x9000_1000;
+    const BOOT_ELF_L0_PA: u64 = 0x9000_2000;
+    const BOOT_ELF_PAGE_PA: u64 = 0x9000_3000;
+
+    fn table_pte(pa: u64) -> u64 {
+        ((pa >> 12) << 10) | sv39::PTE_V
+    }
 
     struct World {
         k: KernelState,
@@ -698,6 +834,41 @@ mod tests {
             let mut mem = SimMem::default();
             mem.write_u64(KERNEL_ROOT + 2 * 8, KERNEL_ENTRY);
             Self { k, mem }
+        }
+
+        /// A kernel whose thread 0 runs in a kernel-owned boot space recorded in `MapState`,
+        /// with its kernel-created level-1 link and one hardware ELF page (ADR-0024).
+        fn with_boot_space() -> Self {
+            let mut w = Self::new();
+            w.k.threads[0].satp = sv39::satp_value(BOOT_ROOT_PA, 1);
+            assert!(w.k.caps.delete(0, crate::notify::BOOT_SPACE_SLOT).is_ok());
+            w.k.caps
+                .insert_root(
+                    0,
+                    crate::notify::BOOT_SPACE_SLOT,
+                    crate::caps::Cap {
+                        kind: ObjectType::AddressSpace,
+                        object: BOOT_ROOT_PA,
+                        rights: Rights(Rights::READ.0 | Rights::WRITE.0),
+                        badge: 0,
+                    },
+                )
+                .unwrap();
+            assert!(w.k.maps.add_boot_space(BOOT_ROOT_PA, BOOT_L1_PA));
+            // Hardware: root slot 1 -> boot L1; L1 index 0 -> boot ELF L0; its page 0 is RX.
+            w.mem
+                .write_u64(BOOT_ROOT_PA + (USER_BASE >> 30) * 8, table_pte(BOOT_L1_PA));
+            w.mem.write_u64(BOOT_L1_PA, table_pte(BOOT_ELF_L0_PA));
+            w.mem.write_u64(
+                BOOT_ELF_L0_PA,
+                table_pte(BOOT_ELF_PAGE_PA)
+                    | sv39::PTE_R
+                    | sv39::PTE_X
+                    | sv39::PTE_U
+                    | sv39::PTE_A
+                    | sv39::PTE_D,
+            );
+            w
         }
 
         /// Make a system call as thread 0, carry out what it asks for, return `a0`.
@@ -999,6 +1170,355 @@ mod tests {
     }
 
     #[test]
+    fn kernel_created_boot_records_are_exempt_and_cannot_be_unlinked() {
+        let mut maps = MapState::new();
+        let empty = crate::caps::CapSpace::new();
+        assert!(maps.add_boot_space(BOOT_ROOT_PA, BOOT_L1_PA));
+        assert!(
+            !maps.add_boot_space(BOOT_ROOT_PA, BOOT_L1_PA),
+            "duplicate refused"
+        );
+        assert!(maps.is_space(BOOT_ROOT_PA));
+        assert!(maps.is_boot_space(BOOT_ROOT_PA));
+        assert!(!maps.is_boot_space(BOOT_ELF_L0_PA));
+        assert_eq!(
+            maps.link_of(BOOT_L1_PA),
+            Some(Link {
+                space: BOOT_ROOT_PA,
+                va: USER_BASE,
+                level: 1,
+            })
+        );
+        assert!(
+            maps.backed_by(&empty),
+            "boot space and kernel L1 need no cap"
+        );
+        assert!(maps.invariant_holds());
+        // Collecting without any capability keeps both kernel-created records.
+        maps.collect(&empty);
+        assert!(maps.is_space(BOOT_ROOT_PA));
+        assert!(maps.link_of(BOOT_L1_PA).is_some());
+        assert!(maps.backed_by(&empty));
+        assert!(maps.invariant_holds());
+        // The kernel-created link cannot be unlinked, whether addressed at its base or above it.
+        assert_eq!(
+            maps.unlink(BOOT_ROOT_PA, USER_BASE, 1),
+            Err(ERR_INVALID_ARG)
+        );
+        assert_eq!(
+            maps.unlink(BOOT_ROOT_PA, BOOT_RESERVED_END, 1),
+            Err(ERR_INVALID_ARG)
+        );
+        assert!(maps.link_of(BOOT_L1_PA).is_some());
+        // Cleanup removes the space record and the kernel table record, and nothing else.
+        assert_eq!(maps.remove_space_records(BOOT_ROOT_PA, &empty), 2);
+        assert!(!maps.is_space(BOOT_ROOT_PA));
+        assert_eq!(maps.link_of(BOOT_L1_PA), None);
+        assert!(maps.invariant_holds());
+    }
+
+    #[test]
+    fn boot_cleanup_unlinks_tables_whose_page_table_capability_stays() {
+        let mut maps = MapState::new();
+        let mut caps = crate::caps::CapSpace::new();
+        const USER_L0_PA: u64 = 0x9000_4000;
+        const OTHER_SPACE: u64 = 0x9000_5000;
+        const OTHER_L1_PA: u64 = 0x9000_6000;
+        assert!(maps.add_boot_space(BOOT_ROOT_PA, BOOT_L1_PA));
+        assert!(maps.add_table(USER_L0_PA));
+        assert!(caps
+            .insert_root(
+                0,
+                1,
+                crate::caps::Cap {
+                    kind: ObjectType::PageTable,
+                    object: USER_L0_PA,
+                    rights: Rights::ALL,
+                    badge: 0,
+                },
+            )
+            .is_ok());
+        assert!(maps
+            .link(USER_L0_PA, BOOT_ROOT_PA, BOOT_RESERVED_END, 0)
+            .is_ok());
+        assert_eq!(
+            maps.remove_space_records(BOOT_ROOT_PA, &caps),
+            3,
+            "space, kernel table and the user table's link"
+        );
+        assert!(!maps.is_space(BOOT_ROOT_PA));
+        assert_eq!(maps.link_of(BOOT_L1_PA), None);
+        assert_eq!(maps.link_of(USER_L0_PA), None);
+        assert!(maps.invariant_holds());
+        assert!(
+            maps.backed_by(&caps),
+            "the PageTable capability still backs its record"
+        );
+        // The unlinked table record survives, so its capability can be linked into another space.
+        assert!(maps.add_space(OTHER_SPACE));
+        assert!(maps.add_table(OTHER_L1_PA));
+        assert!(caps
+            .insert_root(
+                0,
+                2,
+                crate::caps::Cap {
+                    kind: ObjectType::AddressSpace,
+                    object: OTHER_SPACE,
+                    rights: Rights::ALL,
+                    badge: 0,
+                },
+            )
+            .is_ok());
+        assert!(caps
+            .insert_root(
+                0,
+                3,
+                crate::caps::Cap {
+                    kind: ObjectType::PageTable,
+                    object: OTHER_L1_PA,
+                    rights: Rights::ALL,
+                    badge: 0,
+                },
+            )
+            .is_ok());
+        assert!(maps.link(OTHER_L1_PA, OTHER_SPACE, USER_BASE, 1).is_ok());
+        assert!(maps
+            .link(USER_L0_PA, OTHER_SPACE, BOOT_RESERVED_END, 0)
+            .is_ok());
+        assert_eq!(maps.link_of(USER_L0_PA).map(|l| l.space), Some(OTHER_SPACE));
+        assert!(maps.invariant_holds());
+        assert!(maps.backed_by(&caps));
+    }
+
+    #[test]
+    fn reserved_boot_range_is_refused_only_in_root_boot_space() {
+        let mut w = World::with_boot_space();
+        let boot = crate::notify::BOOT_SPACE_SLOT as u64;
+
+        // Another, retyped space operates normally across the whole reserved range.
+        w.build(BIG);
+        w.link_both();
+        assert_eq!(w.call(SYS_FRAME_MAP, [FRAME, SPACE, PAGE_VA, RW]), ERR_OK);
+        assert_eq!(
+            w.translate(PAGE_VA),
+            Some((frame_base(w.object(FRAME)), Perm::USER_RW))
+        );
+        assert_eq!(w.call(SYS_FRAME_UNMAP, [SPACE, PAGE_VA, 0, 0]), ERR_OK);
+        assert_eq!(
+            w.call(SYS_FRAME_MAP, [FRAME, SPACE, PAGE_VA, MAP_R]),
+            ERR_OK
+        );
+        assert_eq!(w.call(SYS_FRAME_UNMAP, [SPACE, PAGE_VA, 0, 0]), ERR_OK);
+        assert_eq!(w.call(SYS_PT_UNMAP, [SPACE, USER_BASE, 0, 0]), ERR_OK);
+        assert_eq!(w.call(SYS_PT_UNMAP, [SPACE, USER_BASE, 1, 0]), ERR_OK);
+        assert!(w.translate(PAGE_VA).is_none());
+
+        // Root's boot space: a page table can only be linked at or above 0x4020_0000.
+        assert_eq!(w.retype(BIG, 8, 12, 7), ERR_OK);
+        assert_eq!(w.call(SYS_PT_MAP, [7, boot, USER_BASE, 0]), ERR_INVALID_ARG);
+        assert_eq!(
+            w.call(SYS_PT_MAP, [7, boot, BOOT_RESERVED_END - LARGE, 0]),
+            ERR_INVALID_ARG
+        );
+        assert_eq!(w.call(SYS_PT_MAP, [7, boot, USER_BASE, 1]), ERR_INVALID_ARG);
+        assert_eq!(w.call(SYS_PT_MAP, [7, boot, BOOT_RESERVED_END, 0]), ERR_OK);
+
+        // Frame mappings are refused inside the reserved range and allowed from its end.
+        for va in [USER_BASE, PAGE_VA, BOOT_RESERVED_END - PAGE] {
+            assert_eq!(
+                w.call(SYS_FRAME_MAP, [FRAME, boot, va, RW]),
+                ERR_INVALID_ARG,
+                "va {va:#x}"
+            );
+            assert_eq!(
+                w.call(SYS_FRAME_UNMAP, [boot, va, 0, 0]),
+                ERR_INVALID_ARG,
+                "unmap va {va:#x}"
+            );
+        }
+        assert_eq!(
+            w.call(SYS_FRAME_MAP, [FRAME, boot, BOOT_RESERVED_END, RW]),
+            ERR_OK
+        );
+        let frame = frame_base(w.object(FRAME));
+        assert_eq!(
+            sv39::translate(&w.mem, BOOT_ROOT_PA, BOOT_RESERVED_END),
+            Some((frame, Perm::USER_RW))
+        );
+        for va in [PAGE_VA, BOOT_RESERVED_END - PAGE] {
+            assert!(sv39::translate(&w.mem, BOOT_ROOT_PA, va).is_none());
+        }
+        assert_eq!(w.k.maps.mapping_count(), 1);
+        assert!(sv39::translate(&w.mem, BOOT_ROOT_PA, BOOT_RESERVED_END).is_some());
+
+        // Unlinking tables inside the reserved range is refused; the boot L1 link never unlinks.
+        for level in [0, 1] {
+            assert_eq!(
+                w.call(SYS_PT_UNMAP, [boot, USER_BASE, level, 0]),
+                ERR_INVALID_ARG
+            );
+        }
+        assert_eq!(
+            w.call(SYS_PT_UNMAP, [boot, BOOT_RESERVED_END - LARGE, 0, 0]),
+            ERR_INVALID_ARG
+        );
+        assert_eq!(
+            w.call(SYS_PT_UNMAP, [boot, BOOT_RESERVED_END, 1, 0]),
+            ERR_INVALID_ARG
+        );
+        // Unmap and unlink at the boundary succeed, and the ELF mapping was never touched.
+        assert_eq!(
+            w.call(SYS_FRAME_UNMAP, [boot, BOOT_RESERVED_END, 0, 0]),
+            ERR_OK
+        );
+        assert!(sv39::translate(&w.mem, BOOT_ROOT_PA, BOOT_RESERVED_END).is_none());
+        assert_eq!(
+            w.call(SYS_PT_UNMAP, [boot, BOOT_RESERVED_END, 0, 0]),
+            ERR_OK
+        );
+        assert!(w.k.maps.link_of(BOOT_L1_PA).is_some());
+        assert!(sv39::translate(&w.mem, BOOT_ROOT_PA, USER_BASE).is_some());
+    }
+
+    #[test]
+    fn deleting_or_revoking_the_boot_space_capability_keeps_the_space_and_program() {
+        let mut w = World::with_boot_space();
+        let boot = crate::notify::BOOT_SPACE_SLOT as u64;
+        assert_eq!(w.retype(BIG, 8, 12, 7), ERR_OK);
+        assert_eq!(w.retype(BIG, 2, 12, FRAME), ERR_OK);
+        assert_eq!(w.call(SYS_PT_MAP, [7, boot, BOOT_RESERVED_END, 0]), ERR_OK);
+        assert_eq!(
+            w.call(SYS_FRAME_MAP, [FRAME, boot, BOOT_RESERVED_END, RW]),
+            ERR_OK
+        );
+        let frame = frame_base(w.object(FRAME));
+        // A derived copy is removed by revoking the boot capability; the boot cap stays.
+        w.k.caps
+            .copy(
+                (0, crate::notify::BOOT_SPACE_SLOT),
+                (0, SPARE as usize),
+                Rights::READ,
+            )
+            .unwrap();
+        assert_eq!(w.call(SYS_CAP_REVOKE, [boot, 0, 0, 0]), ERR_OK);
+        assert!(w.k.caps.lookup(0, crate::notify::BOOT_SPACE_SLOT).is_ok());
+        assert!(w.k.caps.lookup(0, SPARE as usize).is_err());
+        assert!(w.k.maps.is_space(BOOT_ROOT_PA));
+        assert!(w.k.maps.link_of(BOOT_L1_PA).is_some());
+        assert_eq!(
+            w.k.maps.mapping_at(BOOT_ROOT_PA, BOOT_RESERVED_END),
+            Some(Mapping {
+                space: BOOT_ROOT_PA,
+                va: BOOT_RESERVED_END,
+                frame,
+                size: PAGE,
+                perm: RW,
+                cap: CapSpace::index_of(0, FRAME as usize).unwrap(),
+            })
+        );
+        assert!(sv39::translate(&w.mem, BOOT_ROOT_PA, USER_BASE).is_some());
+        assert_eq!(w.k.threads[0].state, crate::sched::ThreadState::Running);
+
+        // Deleting the last capability naming the boot space leaves the kernel-owned records
+        // and the ELF mapping intact; `collect` is run by the delete.
+        assert_eq!(w.call(SYS_CAP_DELETE, [boot, 0, 0, 0]), ERR_OK);
+        assert!(!w
+            .k
+            .caps
+            .any(|c| c.kind == ObjectType::AddressSpace && c.object == BOOT_ROOT_PA));
+        assert!(w.k.maps.is_space(BOOT_ROOT_PA));
+        assert!(w.k.maps.link_of(BOOT_L1_PA).is_some());
+        assert_eq!(w.k.maps.mapping_count(), 1);
+        assert!(!w.k.maps.has_removals(), "nothing is unmapped or unlinked");
+        assert!(sv39::translate(&w.mem, BOOT_ROOT_PA, USER_BASE).is_some());
+        assert_eq!(
+            sv39::translate(&w.mem, BOOT_ROOT_PA, BOOT_RESERVED_END),
+            Some((frame, Perm::USER_RW))
+        );
+        assert_eq!(w.k.threads[0].state, crate::sched::ThreadState::Running);
+        assert!(w.k.maps.backed_by(&w.k.caps));
+        assert!(w.k.invariant_holds());
+    }
+
+    #[test]
+    fn boot_space_cleanup_purges_caps_and_records_but_keeps_untyped_objects() {
+        let mut w = World::with_boot_space();
+        let boot = crate::notify::BOOT_SPACE_SLOT as u64;
+        assert!(w
+            .k
+            .caps
+            .copy(
+                (0, crate::notify::BOOT_SPACE_SLOT),
+                (0, SPARE as usize),
+                Rights::READ,
+            )
+            .is_ok());
+        assert!(w
+            .k
+            .caps
+            .copy((0, crate::notify::BOOT_SPACE_SLOT), (1, 6), Rights::READ,)
+            .is_ok());
+        // A page table and frame from untyped memory, mapped in the boot space.
+        assert_eq!(w.retype(BIG, 8, 12, 7), ERR_OK);
+        assert_eq!(w.retype(BIG, 2, 12, FRAME), ERR_OK);
+        assert_eq!(w.call(SYS_PT_MAP, [7, boot, BOOT_RESERVED_END, 0]), ERR_OK);
+        assert_eq!(
+            w.call(SYS_FRAME_MAP, [FRAME, boot, BOOT_RESERVED_END, RW]),
+            ERR_OK
+        );
+        // An independent retyped space with its own records must be untouched.
+        assert_eq!(w.retype(BIG, 9, 12, 3), ERR_OK);
+        assert_eq!(w.retype(BIG, 8, 12, 4), ERR_OK);
+        assert_eq!(w.retype(BIG, 8, 12, 5), ERR_OK);
+        assert_eq!(w.call(SYS_PT_MAP, [4, 3, USER_BASE, 1]), ERR_OK);
+        assert_eq!(w.call(SYS_PT_MAP, [5, 3, USER_BASE, 0]), ERR_OK);
+        assert_eq!(w.call(SYS_FRAME_MAP, [FRAME, 3, PAGE_VA, RW]), ERR_OK);
+        let (other_space, other_l1, other_l0) = (w.object(3), w.object(4), w.object(5));
+        let used = w.watermark(BIG);
+        assert!(w
+            .k
+            .maps
+            .mapping_at(BOOT_ROOT_PA, BOOT_RESERVED_END)
+            .is_some());
+
+        w.k.purge_boot_space(BOOT_ROOT_PA);
+
+        // No capability in any thread names the boot space.
+        assert!(!w
+            .k
+            .caps
+            .any(|c| c.kind == ObjectType::AddressSpace && c.object == BOOT_ROOT_PA));
+        assert!(w.k.caps.lookup(0, crate::notify::BOOT_SPACE_SLOT).is_err());
+        assert!(w.k.caps.lookup(0, SPARE as usize).is_err());
+        assert!(w.k.caps.lookup(1, 6).is_err());
+        // Frame and PageTable capabilities remain with their untyped memory.
+        assert_eq!(w.k.caps.lookup(0, 7).unwrap().kind, ObjectType::PageTable);
+        assert_eq!(
+            w.k.caps.lookup(0, FRAME as usize).unwrap().kind,
+            ObjectType::Frame
+        );
+        assert_eq!(w.watermark(BIG), used);
+        // No MapState space, table or mapping record names the boot space.
+        assert!(!w.k.maps.is_space(BOOT_ROOT_PA));
+        assert_eq!(w.k.maps.link_of(BOOT_L1_PA), None);
+        assert_eq!(w.k.maps.link_of(w.object(7)), None);
+        assert_eq!(w.k.maps.mapping_at(BOOT_ROOT_PA, BOOT_RESERVED_END), None);
+        // The other space's records are still there and its capability still maps.
+        assert_eq!(w.k.maps.link_of(other_l1).unwrap().space, other_space);
+        assert_eq!(w.k.maps.link_of(other_l0).unwrap().space, other_space);
+        assert!(w.k.maps.mapping_at(other_space, PAGE_VA).is_some());
+        assert_eq!(
+            w.call(SYS_FRAME_MAP, [FRAME, 3, PAGE_VA + PAGE, MAP_R]),
+            ERR_OK
+        );
+        assert!(w.k.maps.mapping_at(other_space, PAGE_VA + PAGE).is_some());
+        assert!(w.k.maps.invariant_holds());
+        assert!(w.k.maps.backed_by(&w.k.caps));
+        assert!(w.k.caps.invariant_holds());
+        assert!(w.k.invariant_holds());
+    }
+
+    #[test]
     fn space_records_are_not_used_up_by_making_and_deleting() {
         let mut w = World::new();
         for _ in 0..3 * MAX_SPACES {
@@ -1070,6 +1590,7 @@ mod tests {
                 va: USER_BASE,
                 level: 1,
             }),
+            kernel: false,
         });
         assert!(
             !s.invariant_holds(),
