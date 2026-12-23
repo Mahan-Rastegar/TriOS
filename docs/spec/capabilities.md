@@ -108,15 +108,18 @@ Thread 0 is the root task. Before its first instruction the kernel gives it:
 | 14 | `AddressSpace`, `READ \| WRITE`: root's own boot address space (ADR-0024) |
 
 and in registers `a0` = number of untyped capabilities, `a1` = first untyped slot (1), `a2` = interrupt control slot (9),
-`a3` = first empty slot, and `a4` = number of thread capabilities. `a3` is `10 + a4` when `a4 < 4`, or `15` when
-`a4 = 4`; it never names slot 14. A block the kernel or anyone else has already taken memory from is never given away.
+`a3` = first empty slot, and `a4` = number of thread capabilities. On entry `a3` is `10 + a4` when `a4 < 4`, or `15`
+when `a4 = 4`; the initial `a3` never names slot 14. A block the kernel or anyone else has already taken memory from is
+never given away.
 
-Slot 14 is always root's kernel-created `AddressSpace` capability for its own boot space and is never a free slot. The
-capability has `READ | WRITE` and no `GRANT`; copies can only have the same rights or fewer. It is authority to map into
-that space, not ownership: the space stays kernel-owned and deleting or revoking the capability does not free it or end a
-thread running in it (ADR-0024; see [Address spaces and mapping](address-spaces.md)). With all four other boot-thread
-capabilities present, slot 15 is root's only free slot, so root deletes unused boot capabilities to make room to load a
-program (ADR-0024 point 7).
+At boot entry slot 14 holds root's kernel-created `AddressSpace` capability for its own boot space and is not a free
+slot. The capability has `READ | WRITE` and no `GRANT`; copies can only have the same rights or fewer. It is authority
+to map into that space, not ownership: the space stays kernel-owned and deleting or revoking the capability does not free
+it or end a thread running in it (ADR-0024; see [Address spaces and mapping](address-spaces.md)). Root may delete or
+revoke slot 14, or copy or give the capability, like any other capability; once deleted or revoked, slot 14 is an
+ordinary empty slot that root can reuse (ADR-0024 point 5). With all four other boot-thread capabilities present on
+entry, slot 15 is root's only free slot, so root deletes unused boot capabilities to make room to load a program
+(ADR-0024 point 7).
 
 `SYS_CAP_INFO` (10) returns `kind | rights << 8` and, for an `Untyped` capability, the size of the block as a power of two in
 bits 16 and up, so the root task can tell how large each block is.

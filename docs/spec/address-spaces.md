@@ -54,14 +54,16 @@ size. At most 128 mappings exist at a time.
 At boot, after loading root's ELF and before the first user instruction, the kernel records root's own address space in
 `MapState` and records its kernel-created level-1 table (linked at `0x4000_0000`) as a kernel table. Before root starts,
 the kernel installs a parentless `AddressSpace` capability naming that root table in root's slot 14 with `READ | WRITE`.
-Slot 14 is fixed and is never a free slot (`a3` never names it).
+The initial `a3` never names slot 14. Slot 14 holds this capability at boot entry; root may delete or revoke it, or copy
+or give it, like any other capability, and once deleted or revoked slot 14 is an ordinary empty slot that root can reuse
+(ADR-0024 point 5).
 
 This capability is an authority handle only. The boot space stays kernel-owned (lifetime A2 in ADR-0024): `MapState`
 keeps both the boot space and its kernel-created level-1 table without any capability naming them. Deleting or revoking
 slot 14, or copying or transferring it to another thread, affects only capability tables; it does not free the space, end
 root or another thread running in it, or unmap root's program or pages mapped under `Frame` capabilities. A stopped thread can
-be configured in root's boot space through an `AddressSpace` capability for it with `WRITE` (root's slot 14), or
-through `OWN_SPACE` when the caller already runs in that space.
+be configured in root's boot space through an `AddressSpace` capability for it with `WRITE` (for example root's slot 14
+before it is deleted), or through `OWN_SPACE` when the caller already runs in that space.
 
 The boot image's ELF and stack cover `0x4000_0000..=0x401F_FFFF`. In root's boot space only, `SYS_PT_MAP`,
 `SYS_FRAME_MAP`, `SYS_PT_UNMAP` and `SYS_FRAME_UNMAP` refuse a call whose link, mapping, unlink or unmap overlaps that
