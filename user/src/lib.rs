@@ -119,14 +119,20 @@ pub const KIND_ADDRESS_SPACE: usize = 9;
 /// Object type of the capability that allows `irq_get`.
 pub const KIND_IRQ_CONTROL: usize = 7;
 
-/// The root task's boot capabilities (ADR-0020): untyped memory in slots 1 to 8 (as many as there are;
-/// the count is in register a0 at start, the first slot in a1), the interrupt control in slot 9 (a2),
-/// then `Thread` capabilities for the other boot threads from slot 10 (their number is in a4), and the first free slot in a3.
+/// The root task's boot capabilities (ADR-0020, ADR-0021, ADR-0024): untyped memory in slots 1 to 8
+/// (as many as there are; the count is in register a0 at start, the first slot in a1), the interrupt
+/// control in slot 9 (a2), `Thread` capabilities for the other boot threads from slot 10 (their number
+/// is in a4), and its own boot `AddressSpace` in slot 14. The first free slot is in a3; with four
+/// thread capabilities it is slot 15 (never 14).
 pub const BOOT_UNTYPED_FIRST: usize = 1;
 pub const BOOT_UNTYPED_MAX: usize = 8;
 pub const BOOT_IRQ_CONTROL: usize = 9;
 pub const BOOT_THREAD_FIRST: usize = 10;
 pub const BOOT_THREAD_MAX: usize = 4;
+/// Root's capability for its own boot address space, with `READ | WRITE` (ADR-0024).
+pub const BOOT_SPACE_SLOT: usize = 14;
+/// The first empty slot when all four boot-thread capabilities exist (value of `a3`).
+pub const BOOT_FIRST_FREE_SLOT: usize = BOOT_SPACE_SLOT + 1;
 
 /// Cut a new object out of the untyped memory in `ut` (a slot with the `WRITE` right): `kind` is
 /// `KIND_UNTYPED` (smaller untyped memory) or `KIND_FRAME` (2^12 or 2^21 bytes, zeroed), `bits` its size as
@@ -343,6 +349,15 @@ pub fn puts(text: &str) {
 /// Give up the CPU until the scheduler runs this thread again.
 pub fn yield_now() {
     syscall(SYS_YIELD, 0);
+}
+
+/// Order later instruction fetches after earlier stores (the trusted loader's obligation, ADR-0024).
+#[inline(always)]
+pub fn fence_i() {
+    // SAFETY: `fence.i` only orders instruction fetch; it changes no register or memory.
+    unsafe {
+        core::arch::asm!("fence.i", options(nostack));
+    }
 }
 
 /// Block for `ticks` timer ticks (a tick is about 100 ms on QEMU `virt`); 0 acts like `yield_now`.
