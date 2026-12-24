@@ -244,7 +244,12 @@ impl KernelState {
             rights: Rights(Rights::READ.0 | Rights::WRITE.0),
             badge: 0,
         };
-        let _ = self.caps.insert_root(root, BOOT_SPACE_SLOT, boot_space);
+        assert!(
+            self.caps
+                .insert_root(root, BOOT_SPACE_SLOT, boot_space)
+                .is_ok(),
+            "root's boot AddressSpace capability must fit slot {BOOT_SPACE_SLOT}"
+        );
         let x = &mut self.threads[root].frame.x;
         x[10] = given as u64;
         x[11] = BOOT_UNTYPED_FIRST as u64;

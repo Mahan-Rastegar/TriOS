@@ -186,7 +186,9 @@ impl MapState {
         true
     }
 
-    /// Whether `base` is a kernel-owned boot address space.
+    /// Whether `base` is a kernel-owned boot address space recorded by [`Self::add_boot_space`].
+    /// At boot only root's boot space is recorded; other boot threads' kernel-built spaces are
+    /// ordinary spaces and are not boot spaces here.
     pub fn is_boot_space(&self, base: u64) -> bool {
         self.spaces
             .iter()
@@ -237,8 +239,9 @@ impl MapState {
         self.maps.iter().flatten().count()
     }
 
-    /// Whether `[va, va + size)` touches the boot ELF/stack range reserved in root's boot
-    /// address space only (ADR-0024). Other spaces, including other boot spaces, are unaffected.
+    /// Whether `[va, va + size)` touches the boot ELF/stack range reserved in a recorded
+    /// kernel-owned boot address space only (ADR-0024). Only root's boot space is recorded at
+    /// boot; other spaces, including other boot threads' kernel-built spaces, are unaffected.
     fn reserved(&self, space: u64, va: u64, size: u64) -> bool {
         self.is_boot_space(space) && va < BOOT_RESERVED_END && va.saturating_add(size) > USER_BASE
     }
@@ -571,7 +574,13 @@ impl MapState {
                     && (l.level == 1 || self.table_at(l.space, l.va, 1).is_some())
                     && self.table_at(l.space, l.va, l.level) == Some(t.base)
             });
-            unique && linked_ok
+            // The kernel-created table of a boot space is always its level-1 link at the start
+            // of the user window in that recorded boot space (ADR-0024).
+            let kernel_ok = !t.kernel
+                || t.link.is_some_and(|l| {
+                    l.level == 1 && l.va == USER_BASE && self.is_boot_space(l.space)
+                });
+            unique && linked_ok && kernel_ok
         });
         let maps_ok = self.maps.iter().enumerate().all(|(i, m)| {
             let Some(m) = m else {
@@ -1595,6 +1604,49 @@ mod tests {
         assert!(
             !s.invariant_holds(),
             "a table in a space that does not exist"
+        );
+    }
+
+    #[test]
+    fn the_invariant_requires_kernel_tables_to_be_boot_level_1_links() {
+        let mut s = MapState::new();
+        assert!(s.add_boot_space(0x1000, 0x2000));
+        assert!(s.invariant_holds());
+        // Clearing the kernel table's link is not a valid state.
+        s.tables[0].as_mut().unwrap().link = None;
+        assert!(!s.invariant_holds(), "kernel table without its link");
+        // It must be a level-1 link at the start of the user window in a boot space.
+        s.tables[0].as_mut().unwrap().link = Some(Link {
+            space: 0x1000,
+            va: USER_BASE,
+            level: 0,
+        });
+        assert!(
+            !s.invariant_holds(),
+            "kernel table linked as a level-0 table"
+        );
+        s.tables[0].as_mut().unwrap().link = Some(Link {
+            space: 0x1000,
+            va: USER_BASE + LARGE,
+            level: 1,
+        });
+        assert!(
+            !s.invariant_holds(),
+            "kernel table linked away from USER_BASE"
+        );
+        // A kernel table cannot belong to an ordinary (non-boot) space.
+        let mut ordinary = MapState::new();
+        assert!(ordinary.add_space(0x1000));
+        assert!(ordinary.add_table(0x2000));
+        assert!(ordinary.link(0x2000, 0x1000, USER_BASE, 1).is_ok());
+        for t in ordinary.tables.iter_mut().flatten() {
+            if t.base == 0x2000 {
+                t.kernel = true;
+            }
+        }
+        assert!(
+            !ordinary.invariant_holds(),
+            "kernel table in a space that is not a boot space"
         );
     }
 
