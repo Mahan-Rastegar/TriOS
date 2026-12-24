@@ -26,7 +26,7 @@
  * Checks 79-105 (PROPOSED-4-H) write code into a frame through the root task's own boot
  * address-space capability at 0x40200000, unmap the writable view, and run a thread on that
  * frame read-execute in a new address space. That thread (20) never exits, so it is alive when
- * the test ends, like thread 0 and the spinner.
+ * the test ends, like thread 0, the spinner (2) and child2 (19): survivors 0, 2, 19 and 20.
  *
  * The checker reports through SYS_KTEST_DONE (a test-build-only call): code 0 means
  * every check passed, any other value is the number of the failed check. The kernel
@@ -339,10 +339,12 @@ user_ktest_check:
      * 79-105: end-to-end loader (PROPOSED-4-H). Root writes code into a frame at 0x40200000
      * through its own boot AddressSpace capability, unmaps the writable view, runs fence.i and
      * runs a thread on that frame read-execute in a new address space. No frame is ever mapped
-     * writable and executable at the same time: the writable view is gone (93) before the
-     * read-execute one exists (94), and that one is gone (96) before the frame is writable here
-     * again (97). Checks 73-78 follow, unchanged and in their original order, so no existing
-     * check number moves.
+     * writable and executable at the same time: the code frame's writable view is gone (93)
+     * before its read-execute one exists (94), and that read-execute view is gone (96) before
+     * the code frame is next mapped read-execute, in the new space (101). Check 97 is a
+     * different frame -- the word frame (slot 5) -- mapped writable at 0x40300000 in this
+     * space, never executable. Checks 73-78 follow, unchanged and in their original order, so
+     * no existing check number moves.
      */
     /* Give up the four untyped capabilities this task does not need, to make room in 16 slots. */
     CALL 79, ERR_OK,          SYS_CAP_DELETE, 2
@@ -369,13 +371,21 @@ user_ktest_check:
     addi    t1, t1, 8
     addi    t2, t2, -1
     bnez    t2, 20b
-    /* 89: the frame holds the bytes the image holds. */
+    /* 89: every word of the frame holds the bytes the image holds. */
     lla     t0, user_ktest_loader
-    ld      t1, 0(t0)
-    li      t2, 0x40200000
-    ld      t3, 0(t2)
-    beq     t1, t3, 21f
-    FAIL    89
+    li      t1, 0x40200000
+    lla     t2, user_ktest_loader_end
+    sub     t2, t2, t0
+    srli    t2, t2, 3                  /* whole words, as the copy loop counted them */
+25: ld      t3, 0(t0)
+    ld      t4, 0(t1)
+    bne     t3, t4, 26f
+    addi    t0, t0, 8
+    addi    t1, t1, 8
+    addi    t2, t2, -1
+    bnez    t2, 25b
+    j       21f
+26: FAIL    89
 21:
     /* Write and execute are never both set, and read is always needed (spec: access bits). */
     CALL 90, ERR_INVALID_ARG, SYS_FRAME_MAP,  6, 14, 0x40200000, 6
@@ -420,7 +430,19 @@ user_ktest_check:
     CALL 73, ERR_OK,          SYS_CAP_DELETE, 14
     CALL 74, ERR_EMPTY_SLOT,  SYS_CAP_INFO,   14
     ld      s6, 0(s5)               /* what the counter said before the collect */
-    CALL 75, ERR_OK,          SYS_CAP_DELETE, 7  /* any capability runs MapState::collect */
+    /* 106: the word frame's mapping at 0x40300000 is still live here, under the table 75
+     * deletes. Slot 14 went at 73, so no map call can name this space any more: it is read. */
+    li      t0, 0x40300000
+    ld      t1, 0(t0)
+    li      t2, 0x4F4B4F4B           /* the word the loader thread wrote */
+    beq     t1, t2, 27f
+    FAIL    106
+27:
+    /* 75: any capability delete runs MapState::collect. The 4-H case left table 7 linked and
+     * carrying the mapping 106 just proved live, so this collect unlinks the table and drops
+     * that mapping as well; checks 76-78 then show the boot space, its live thread and root's
+     * own data all survived it. */
+    CALL 75, ERR_OK,          SYS_CAP_DELETE, 7
     li      s4, 100
 11: li      a7, SYS_YIELD
     ecall
