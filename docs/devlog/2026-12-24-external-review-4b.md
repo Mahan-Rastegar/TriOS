@@ -116,4 +116,61 @@ reviewed next; below). No merge while B1 stands; no branch pushed or merged.
 **Next:** B1 extends 4-B (Kernel proof/test; real-placement cleanup test), and 4-J adds the
 real-boot-plan placement plus the cleanup-order mutation check after the 4-B fix. 4-G needs
 no Testing edit but its cumulative branch must be re-reviewed after the 4-B fix is included.
-The human still runs external review for 4-J, 4-I and 4-H. No branch pushed or merged.
+The human still runs external review for 4-I and 4-H. No branch pushed or merged.
+
+## Fourth review: PROPOSED-4-J (`test/root-exit-boot-space-host` at `f52d0d1` cumulative diff)
+
+**Done:** recorded the returned PROPOSED-4-J external review in
+`~/trios-team/board/tasks/PROPOSED-4-J-root-exit-boot-space-host-test.md`,
+`~/trios-team/board/tasks/PROPOSED-4-B-root-own-address-space.md`,
+`~/trios-team/board/tasks/PROPOSED-4-C-code-in-new-address-space.md`,
+`~/trios-team/board/tasks/PROPOSED-4-G-adr-0024-ktest.md` and
+`~/trios-team/board/tasks/ROADMAP-PLAN.md`. The review returned **don't merge yet** with:
+
+- **B1 BLOCKING — the untyped-memory check cannot realistically fail.** Pool ends at
+  `0x8100_0000`, untyped memory in the test starts at `0x9000_0000` (`aspace.rs:715`, `:536`,
+  `:235`), and `purge_boot_space` writes no PTEs, so `destroy_user_space` still walks the
+  linked user tables/frames. Fix: place pool and untyped as the real boot plan does (from the
+  same `meminit` plan/usable set, not hardcoded addresses) and/or clear boot L1 entries for
+  user tables/pages before destruction. Duplicates/extends 4-G B1. Atlas code reading:
+  `meminit.rs:307-310` removes the pool before carving, `meminit::verify` rejects free memory
+  overlapping the pool (`:427-430`), and `FrameAllocator::free_frame` rejects out-of-range
+  frames — but the reviewer requires a test with real placement, not only this reading.
+- **B2 BLOCKING — surviving page tables keep live leaf entries (`mapping.rs:546`).**
+  `remove_space_records` unlinks the table without clearing it, and the test asserts the entry
+  stays valid (`aspace.rs:958`, `:1013`); if relinking did not zero it, the old mapping would
+  reappear with no `Mapping` record and survive revocation. Routed to PROPOSED-4-B for a
+  fix-or-disprove test that re-links the surviving untyped table into another space through
+  `SYS_PT_MAP`/`mapping::apply` and translates `None` at the old address. Atlas code reading:
+  `mapping::apply` zeroes a table on every `Event::LinkTable` (`mapping.rs:626-628`), the
+  production dispatch routes every syscall through it (`ffi.rs:531-539`), and
+  `mapping.rs:1158-1170` tests relinking a table from a deleted retyped space; no test covers
+  the boot-cleanup path, and `aspace.rs:642`/`:958`/`:1013` assertions must be reconciled if
+  cleanup clears entries (without weakening untyped-survival checks).
+- **B3 BLOCKING — 2 MiB mappings in the boot space are untested.** A large frame at/above
+  `0x4020_0000` puts a leaf directly in boot L1; the reviewer asks to fill it with PTE-like
+  data and reap to prove `destroy_user_space` does not walk it as a table or free arbitrary
+  pool frames. Routed to PROPOSED-4-J as a root-exit test after the 4-B fix, cross-referenced
+  to 4-B. Atlas code reading: `destroy_user_space` (`aspace.rs:197-199`) explicitly skips
+  L1 leaf entries, so the dangerous path appears guarded, but coverage is still required.
+- **S1 — docs:** ADR-0024 requires boot-protocol/address-space/thread/user ABI docs to change
+  with the code; covered by PROPOSED-4-I's eight `docs/spec/*.md` edits plus pending
+  author/Kernel ADR status updates. No 4-J docs edit.
+- **S2 — silent boot failure:** `notify.rs:247` discards a failed slot-14 `insert_root`;
+  already routed to Kernel on 4-B. No new 4-J action.
+- **NOTEs:** own commit `f52d0d1` changes only `aspace.rs`, `ffi.rs`, `sched.rs`; the branch
+  also carries ADR-0024 `bb3f3e9` and 4-B `b2be27c`/`fef475c`, so 4-J belongs in the 4-B
+  integration and cannot merge alone. The test recomputes `space_cost`, so the
+  `SPACE_COST[tid]` lookup in `ffi.rs:494` is not covered — Kernel should cover it if possible
+  without new `unsafe` or report why not. No refused call changes state in the reserved-range
+  checks; no new `unsafe` or unbounded loop. Reviewer did not read `destroy_user_space`,
+  `FrameAllocator`, `take_dead_space`, `mapping::apply`, `invariant_holds`, capabilities
+  outside `CapSpace`, or TLB/ASID behavior, and ran no build/tests/CI.
+
+**Next:** B1 proof/real-plan test and B2 relink/translate test go to Kernel on
+`feat/root-own-address-space` first (one writer per `aspace.rs`); then PROPOSED-4-J gets the
+real-placement root-exit test, the 2 MiB boot-space reap test, assertion reconciliation with
+the 4-B fix, the cleanup-order mutation check, ASID/pending-removal and `SPACE_COST`
+coverage. Re-review 4-B, 4-C, 4-G and 4-J after fixes and re-run full integration CI. The
+human still runs external review for 4-I and 4-H. No branch pushed or merged; `master` stays
+at `e5c71f0`.
