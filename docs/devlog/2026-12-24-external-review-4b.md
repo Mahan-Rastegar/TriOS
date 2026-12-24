@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# 2026-12-24: External reviews of PROPOSED-4-B, 4-C, 4-G, 4-J and 4-I and routing of findings
+# 2026-12-24: External reviews of PROPOSED-4-B, 4-C, 4-G, 4-J, 4-I and 4-H and routing of findings
 
 **Goal:** record the external review of PROPOSED-4-B (`feat/root-own-address-space` at
 `fef475c`) and route every finding to a fix, rejection or escalation before any merge
@@ -205,7 +205,7 @@ returned **B1/B2 BLOCKING**, S1–S3 SHOULD FIX and NOTEs:
   files and Atlas ownership, so this is **escalated to the author/human** (update headers or
   authorize Kernel). The separate claim that the diff violates scope by changing an ADR,
   `src/**` and `user/**` is **rejected with evidence**: own commits `27e6297`/`f269bbd` diff
-  from base `9441842` touch only the eight allowed `docs/spec/*.md` files (+152/-43); the
+  from base `9441842` touch only the eight `docs/spec/*.md` files (all within the allowed list) (+152/-43); the
   cumulative diff includes base ADR-0024 `bb3f3e9` and 4-B/4-C code. Re-review docs from base
   `9441842`.
 - **S1 — cleanup wiring untested:** duplicate of 4-B S2 / 4-C S3 / 4-G S1 / 4-J S1; routed to
@@ -231,5 +231,80 @@ returned **B1/B2 BLOCKING**, S1–S3 SHOULD FIX and NOTEs:
 **Next:** 4-I needs the author/human to fix the ADR-0020/0021/0023/0024 status headers (or
 authorize Kernel), after which its docs diff can be re-reviewed from base `9441842`; no spec
 file change was requested by this review. B1/S1/S2/S3 are already routed to 4-B, 4-C and 4-J.
-Open Kernel with the reopened 4-B task first, then 4-C, then 4-J; the human still runs
-external review for PROPOSED-4-H. No branch pushed or merged; `master` stays `e5c71f0`.
+Open Kernel with the reopened 4-B task first, then 4-C, then 4-J; the human then ran external
+review for PROPOSED-4-H (Sixth review below). No branch pushed or merged; `master` stays
+`e5c71f0`.
+
+## Sixth review: PROPOSED-4-H (`test/end-to-end-loader-ktest` at `12294e2` cumulative diff)
+
+**Done:** recorded the returned PROPOSED-4-H external review in
+`~/trios-team/board/tasks/PROPOSED-4-H-end-to-end-loader-ktest.md`,
+`~/trios-team/board/tasks/PROPOSED-4-B-root-own-address-space.md`,
+`~/trios-team/board/tasks/PROPOSED-4-I-spec-updates.md`,
+`~/trios-team/board/tasks/PROPOSED-4-J-root-exit-boot-space-host-test.md` and
+`~/trios-team/board/tasks/ROADMAP-PLAN.md`. The reviewer had the cumulative diff at `12294e2`
+over base `f93328e`; own commit `12294e2` changes only `user/ktest.S` (+144) and
+`scripts/ktest.sh` (+8), 152 insertions and 0 deletions, so `src/**`/ADR files in the diff are
+cumulative from the base stack and not a scope violation. The review verdict was **do not
+merge until B1 is settled**, with **no blocking problem found in the 4-H loader test itself**;
+B1 is in the ADR-0024 kernel code included cumulatively. Findings: **B1 BLOCKING**, S1–S4
+SHOULD FIX and NOTEs.
+
+- **B1 BLOCKING — boot-space cleanup leaves live PTEs (`mapping.rs:523-556`, `ffi.rs:498`,
+  `aspace.rs:656`, inherited from 4-B).** `remove_space_records` forgets mappings and unlinks
+  tables without writing to them; a user L0 table keeps leaf PTEs even after
+  `destroy_user_space`, and the test asserts `PTE_V != 0`. Reviewer attack: root gives thread
+  T the `PageTable` capability and the untyped memory behind a mapped frame; root exits and
+  the boot space is purged; T revokes/retypes that memory into another kernel object; T links
+  the old L0 table into its own space, so the stale PTE becomes live. This depends on
+  `LinkTable` not zeroing the table; `mapping::apply` was not fully in the diff, so check it
+  first; if it does not zero, clear entries during purge and assert PTE 0. Also check
+  ordinary retyped-space teardown in `collect` (`mapping.rs:410`, "tables need no writes").
+  **Routed to PROPOSED-4-B B1/B2** (Atlas code reading notes `mapping::apply` zeroes tables on
+  `Event::LinkTable`, but boot-cleanup/retyped-space relink-and-translate tests are still
+  required; no 4-H code change). No merge while B1 stands.
+- **S1 SHOULD FIX — `fence.i` only affects the current hart (ADR-0024 lines 106-110,
+  `user/ktest.S:386`).** The loader's `fence.i` does not guarantee a new thread on another
+  hart sees the code. Current kernel is single-hart (ADR-0005/ADR-0008), so this is a
+  documented single-hart limitation rather than a 4-H test fix; **routed to PROPOSED-4-I** to
+  state the scope and SMP obligation in `docs/spec/address-spaces.md`/`boot-protocol.md` and
+  tracked for T5.8/T9.2, with an ADR amendment to be escalated to the author before SMP if
+  wanted.
+- **S2 SHOULD FIX — nothing tests the real cleanup path (`ffi.rs:498`, `aspace.rs:516`).**
+  The host test calls purge and then destroy itself, so deleting or reordering the call in
+  `reap_dead_spaces` would not fail it despite its name; ktest never exits root, so the ADR's
+  required end-to-end root-exit test (b) is only simulated. **Duplicate** of 4-B S2/4-C S3/
+  4-G S1/4-I S1, already routed to PROPOSED-4-J after the 4-B fix; re-confirmed in 4-J.
+- **S3 SHOULD FIX — wrong comment introduced in `12294e2` (`user/ktest.S:343`).** The
+  comment says the code frame becomes writable again at check 97; check 97 maps the *word*
+  frame (slot 5) at `0x40300000`, not the code frame (slot 6) at `0x40200000`. **Reopened for
+  Testing on 4-H** to correct the comment (code frame's read-execute view is gone at check 96;
+  the word frame is mapped writable at check 97).
+- **S4 SHOULD FIX — specs and ABI docs not updated in this branch.** ADR-0024 line 166 says
+  specs/ABI docs change with the code (new `a3`, slot 14). **Duplicate** of 4-C S5/4-I;
+  covered by PROPOSED-4-I's eight `docs/spec/*.md` edits plus pending author/Kernel ADR
+  status updates. No 4-H docs edit.
+- **NOTEs:** `notify.rs:247` discards the slot-14 insert result (already 4-B's NOTE);
+  `user/ktest.S:28` header lists thread 20 as a survivor but omits `child2` (thread 19), which
+  also never exits — Testing to fix the comment; check 75 (`user/ktest.S:423`) now deletes
+  slot 7 while it is still linked with the word frame mapped, so Testing should preserve its
+  original intent or explain; check 89 compares only the first 8 bytes (checks 95/105 cover
+  more of the copy indirectly); check 94 catches a missing unmap only at record level, with
+  no store attempted to show the PTE/TLB entry is gone; `LOADER:OK` is printed one syscall per
+  character, so other console output could split it and make the grep flaky; cleanup relies
+  on `destroy_user_space` not returning untyped frames to the pool and the test places them
+  outside the pool (duplicate 4-B/4-J real-plan placement); scope/base is cumulative, own
+  commit limited to the two allowed test files.
+- **Not checked:** reviewer only had the diff, ran no builds/tests and could not verify the
+  reported 369 tests/ktest/smoke/SMP passes; could not see full `mapping::apply`,
+  `destroy_user_space`, retype/thread-exit code, `KTEST_EXPECTED_DEAD_MASK`, ktest
+  macros/`ktest.entries`, HAL TLB/i-cache handling, the 4-H report, or whether `init.rs`
+  depends on the old `a3` value.
+
+**Next:** Testing takes the reopened PROPOSED-4-H task on `test/end-to-end-loader-ktest` to fix
+the S3/header comments and fix or explain each NOTE in its report (only allowed
+`user/ktest.S`/`user/ktest.entries`/`scripts/ktest.sh`; no weakened checks, no new
+syscalls/ABI), then reruns checks and reports. Kernel opens PROPOSED-4-B first, then 4-C, then
+4-J as recorded above; author/human fixes ADR-0020/0021/0023/0024 headers (4-I B2) and re-runs
+reviews for updated 4-B, 4-C, 4-G, 4-H (base `f93328e`), 4-I (docs-only from `9441842`) and
+4-J. No branch pushed or merged; `master` stays `e5c71f0`.

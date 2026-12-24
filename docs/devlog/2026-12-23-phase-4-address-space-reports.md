@@ -64,7 +64,7 @@ mergeable branches once 4-I is corrected.
 on `docs/phase-4-specs-adr-0024`: `docs/spec/capabilities.md` and `docs/spec/address-spaces.md` now say
 slot 14 holds root's boot `AddressSpace` capability at boot entry, the initial `a3` never names it, and
 root may delete, revoke, copy or give the capability and reuse the emptied slot (ADR-0024 point 5).
-Atlas verified the diff still touches only the eight allowed `docs/spec/*.md` files, `git diff --check`
+Atlas verified the diff still touches only the eight `docs/spec/*.md` files (all within the allowed list), `git diff --check`
 is clean and `make license-check` passes (`spdx: OK`). PROPOSED-4-I is **done** and ready for external
 review; PROPOSED-4-H remains the active task and external review is pending for 4-B/4-C/4-G/4-J and
 4-I. No branch was pushed or merged.
