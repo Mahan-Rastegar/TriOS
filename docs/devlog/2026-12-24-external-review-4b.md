@@ -1,0 +1,40 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# 2026-12-24: External review of PROPOSED-4-B and routing of findings
+
+**Goal:** record the external review of PROPOSED-4-B (`feat/root-own-address-space` at
+`fef475c`) and route every finding to a fix, rejection or escalation before any merge
+recommendation.
+
+**Done:** reviewed the returned external review findings and recorded them in
+`~/trios-team/board/tasks/PROPOSED-4-B-root-own-address-space.md` and in
+`~/trios-team/board/tasks/ROADMAP-PLAN.md` (Phase 4 state, task rows, detail notes and merge
+preconditions). The review returned **B1 BLOCKING** on `fef475c`:
+`MapState::remove_space_records` (`src/kernel/src/mapping.rs:527-557`, called from
+`src/kernel/src/ffi.rs:498`) drops mapping records and unlinks user tables but may leave PTE
+entries in a table that another thread can relink, letting an unrecorded mapping outlive
+deletion; the existing test at `src/kernel/src/aspace.rs:635`/`:656` asserts the PTE remains
+valid after cleanup/destruction. The review also returned S1 (threads configured via slot 14
+are untested: `satp`/ASID recognition by `take_dead_space`, and delete/revoke of slot 14
+must not end such a thread), S2 (no test fails if the cleanup call is removed or ordered
+after `destroy_user_space`), S3 (ADR-0024 in the branch diff still says `proposed`), S4 (the
+branch cannot merge alone), and a non-blocking NOTE that `src/kernel/src/notify.rs:248`
+discards `insert_root`'s result. The reviewer did not check `destroy_user_space`,
+`mapping::apply`, `take_dead_space`, `SYS_THREAD_CONFIGURE`, the real layout against the test,
+or dead-thread table clearing, and ran no tests.
+
+**What broke / was learned:** the earlier four-branch integration CI at `77b85f1` is real but
+does not close review: it passed before this review, and the B1 finding is a blocking merge
+stop. B1 and S1 are routed back to Kernel on `feat/root-own-address-space` (fix or disprove B1
+with a relink/translate test, add S1 tests, consider/fix or explain the `notify.rs:248` NOTE).
+S2 is routed to a PROPOSED-4-J follow-up on `test/root-exit-boot-space-host` sequenced after
+the 4-B fix so only one Kernel task writes `src/kernel/src/aspace.rs`. S3 is outside 4-B's
+files and remains pending with the author/Kernel for ADR status updates; S4 is recorded as a
+merge-order rule (merge 4-B with 4-C/4-G or an approved integration and re-run full CI after
+the fix). The remaining external reviews (4-C, 4-G, 4-J, 4-I, 4-H) have still not been run,
+and 4-B must be re-reviewed after its fix.
+
+**Next:** open Kernel with the reopened `PROPOSED-4-B-root-own-address-space.md`; after its
+report, open Kernel with PROPOSED-4-J for the S2 cleanup-order check. The human runs external
+review one branch at a time for 4-C, 4-G, 4-J, 4-I and 4-H and re-runs 4-B after the fix.
+After the kernel changes, Atlas re-runs the full integration CI on the new heads. No branch
+was pushed or merged.
