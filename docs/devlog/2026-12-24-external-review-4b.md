@@ -34,7 +34,7 @@ the fix). At that point the remaining external reviews (4-G, 4-J, 4-I, 4-H) had 
 been run; PROPOSED-4-C was reviewed next (below). 4-B must be re-reviewed after its fix.
 
 **Next:** open Kernel with the reopened `PROPOSED-4-B-root-own-address-space.md`; after its
-report, open Kernel with PROPOSED-4-J for the S2 cleanup-order check. The human runs external
+report, open Kernel with PROPOSED-4-J for the S2 cleanup-order check. The author runs external
 review one branch at a time for 4-G, 4-J, 4-I and 4-H, and re-runs 4-B after the fix. After the
 kernel changes, Atlas re-runs the full integration CI on the new heads. No branch was pushed
 or merged.
@@ -73,7 +73,7 @@ or merged.
   revisit before SMP); 4-B/4-C need 4-G. The reviewer ran no builds/tests and had no repo.
 
 **Next:** sequentially open Kernel with 4-B (fix or disprove B1, S1 tests, notes), then 4-C
-(fix S2 and S4 after the 4-B fix), then PROPOSED-4-J (cleanup-order test). The human still
+(fix S2 and S4 after the 4-B fix), then PROPOSED-4-J (cleanup-order test). The author still
 runs external review for 4-J, 4-I and 4-H and re-reviews 4-B/4-C after fixes (4-G was
 reviewed next; below). No merge while B1 stands; no branch pushed or merged.
 
@@ -116,7 +116,7 @@ reviewed next; below). No merge while B1 stands; no branch pushed or merged.
 **Next:** B1 extends 4-B (Kernel proof/test; real-placement cleanup test), and 4-J adds the
 real-boot-plan placement plus the cleanup-order mutation check after the 4-B fix. 4-G needs
 no Testing edit but its cumulative branch must be re-reviewed after the 4-B fix is included.
-The human still runs external review for 4-I and 4-H. No branch pushed or merged.
+The author still runs external review for 4-I and 4-H. No branch pushed or merged.
 
 ## Fourth review: PROPOSED-4-J (`test/root-exit-boot-space-host` at `f52d0d1` cumulative diff)
 
@@ -171,8 +171,8 @@ The human still runs external review for 4-I and 4-H. No branch pushed or merged
 `feat/root-own-address-space` first (one writer per `aspace.rs`); then PROPOSED-4-J gets the
 real-placement root-exit test, the 2 MiB boot-space reap test, assertion reconciliation with
 the 4-B fix, the cleanup-order mutation check, ASID/pending-removal and `SPACE_COST`
-coverage. Re-review 4-B, 4-C, 4-G and 4-J after fixes and re-run full integration CI. The
-human still runs external review for 4-H. No branch pushed or merged; `master` stays
+coverage. Re-review 4-B, 4-C, 4-G and 4-J after fixes and re-run full integration CI. The author
+still runs external review for 4-H. No branch pushed or merged; `master` stays
 at `e5c71f0`.
 
 ## Fifth review: PROPOSED-4-I (`docs/phase-4-specs-adr-0024` at `f269bbd` cumulative diff)
@@ -202,7 +202,7 @@ returned **B1/B2 BLOCKING**, S1–S3 SHOULD FIX and NOTEs:
   ADR-0020/0021 lack `Amended by: ADR-0024`; meanwhile `docs/spec/index.md`,
   `address-spaces.md` and `capabilities.md` call ADR-0023/0024 accepted. The author accepted
   both on 2026-12-22, so the ADR file headers are stale; ADR files are outside 4-I's allowed
-  files and Atlas ownership, so this is **escalated to the author/human** (update headers or
+  files and Atlas ownership, so this is **escalated to the author** (update headers or
   authorize Kernel). The separate claim that the diff violates scope by changing an ADR,
   `src/**` and `user/**` is **rejected with evidence**: own commits `27e6297`/`f269bbd` diff
   from base `9441842` touch only the eight `docs/spec/*.md` files (all within the allowed list) (+152/-43); the
@@ -219,7 +219,7 @@ returned **B1/B2 BLOCKING**, S1–S3 SHOULD FIX and NOTEs:
   `[LOADER]`, so plain `make smoke` would pass if the loaded thread never ran. Routed to
   PROPOSED-4-C S2 (already reopened to make loader success observable in allowed files or
   report a Testing smoke-script task; `scripts/smoke-test.sh` is outside 4-C's files).
-  Escalated to the human for Testing ownership if a script change is needed.
+  Escalated to the author for Testing ownership if a script change is needed.
 - **NOTEs:** `give_boot_caps` ignores a failed slot-14 insert (same as 4-B's `notify.rs`
   NOTE, already routed there); `init` deletes the other boot untyped capabilities—fine for
   the demo, optional comment on 4-C. Reviewer found no fault in reserved-range boundaries,
@@ -228,10 +228,10 @@ returned **B1/B2 BLOCKING**, S1–S3 SHOULD FIX and NOTEs:
   `git diff --check`; could not read page-table linking, `destroy_user_space`, the smoke
   script, ADR-0023 or the 4-F report, so could not confirm every stale 4-F note was resolved.
 
-**Next:** 4-I needs the author/human to fix the ADR-0020/0021/0023/0024 status headers (or
+**Next:** 4-I needs the author to fix the ADR-0020/0021/0023/0024 status headers (or
 authorize Kernel), after which its docs diff can be re-reviewed from base `9441842`; no spec
 file change was requested by this review. B1/S1/S2/S3 are already routed to 4-B, 4-C and 4-J.
-Open Kernel with the reopened 4-B task first, then 4-C, then 4-J; the human then ran external
+Open Kernel with the reopened 4-B task first, then 4-C, then 4-J; the author then ran external
 review for PROPOSED-4-H (Sixth review below). No branch pushed or merged; `master` stays
 `e5c71f0`.
 
@@ -305,6 +305,6 @@ SHOULD FIX and NOTEs.
 the S3/header comments and fix or explain each NOTE in its report (only allowed
 `user/ktest.S`/`user/ktest.entries`/`scripts/ktest.sh`; no weakened checks, no new
 syscalls/ABI), then reruns checks and reports. Kernel opens PROPOSED-4-B first, then 4-C, then
-4-J as recorded above; author/human fixes ADR-0020/0021/0023/0024 headers (4-I B2) and re-runs
+4-J as recorded above; the author fixes ADR-0020/0021/0023/0024 headers (4-I B2) and re-runs
 reviews for updated 4-B, 4-C, 4-G, 4-H (base `f93328e`), 4-I (docs-only from `9441842`) and
 4-J. No branch pushed or merged; `master` stays `e5c71f0`.

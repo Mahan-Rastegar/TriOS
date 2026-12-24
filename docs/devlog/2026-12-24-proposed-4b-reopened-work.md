@@ -47,6 +47,6 @@ proved.
 **Next:** record the report as accepted for the reopened work and ready for external
 re-review at `f57ce00` (not a merge recommendation). Open Kernel with the reopened
 PROPOSED-4-C task next, then PROPOSED-4-J; Testing remains on the reopened PROPOSED-4-H task
-(no path overlap). Author/human still needs to resolve ADR status headers for PROPOSED-4-I.
+(no path overlap). The author still needs to resolve ADR status headers for PROPOSED-4-I.
 Re-review 4-B/4-C/4-G/4-H/4-I/4-J after fixes and re-run full integration CI on the new
 heads. No branch was pushed or merged; `master` stays `e5c71f0`.
