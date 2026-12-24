@@ -4,6 +4,8 @@
 - **Status:** accepted by the author on 2026-12-20 (written the same day with task T4.8)
 - **Date:** 2026-12-20
 - **Amended by:** ADR-0021 (accepted): slots 10 and up now hold `Thread` capabilities for the other boot threads, and `a3` and `a4` say where the free slots start and how many there are.
+- **Amended by:** ADR-0024 (accepted): slot 14 is fixed for the root task's boot `AddressSpace` capability, and `a3`
+  (the first free slot) is defined so it never points at slot 14; slots 10 to 13 are unchanged.
 
 ## Context
 

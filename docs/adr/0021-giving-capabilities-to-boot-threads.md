@@ -3,6 +3,9 @@
 
 - **Status:** accepted by the author on 2026-12-21 (written the same day with tasks T4.9 to T4.11)
 - **Date:** 2026-12-21
+- **Amended by:** ADR-0024 (accepted): slot 14 is fixed for the root task's boot `AddressSpace` capability, and `a3`
+  (the first free slot) is defined so it never points at slot 14; the `Thread` capability slots 10 to 13 are
+  unchanged.
 
 ## Context
 

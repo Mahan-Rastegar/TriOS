@@ -1,13 +1,12 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # ADR-0024: The root task's own address space: a boot capability for its boot space
 
-- **Status:** proposed
+- **Status:** accepted by the author on 2026-12-22
 - **Date:** 2026-12-22
 - **Amends:** ADR-0020 (accepted) and ADR-0021 (accepted): slot 14 is fixed for the root task's boot `AddressSpace`
   capability and `a3` (first free slot) is defined accordingly. Neither ADR is superseded; their other decisions stand.
-  ADR-0020 and ADR-0021 will get their "Amended by: ADR-0024" header lines when ADR-0024 is accepted; they are not
-  edited while it is proposed.
-- **Depends on:** ADR-0023 (proposed): point 5 (the boot image's address spaces are owned by the kernel) stays literal.
+  ADR-0020 and ADR-0021 carry the reciprocal `Amended by: ADR-0024` header lines.
+- **Depends on:** ADR-0023 (accepted): point 5 (the boot image's address spaces are owned by the kernel) stays literal.
 
 ## Context
 
@@ -56,8 +55,8 @@ The constraints are those already in force:
    **`a3` = the first empty slot**: if `a4 < 4`, `a3 = 10 + a4` (one of slots 10 to 13 is free because there is no
    `Thread` capability there); if `a4 = 4`, slots 10 to 14 are occupied, so `a3 = 15`. Equivalently, `a3` is
    `10 + a4`, except that when that would be 14 it is 15. `a3` never points at slot 14. This amends ADR-0020's and
-   ADR-0021's boot layout and `a3` formula without superseding either ADR; ADR-0020 and ADR-0021 will get their
-   "Amended by: ADR-0024" header lines when ADR-0024 is accepted.
+   ADR-0021's boot layout and `a3` formula without superseding either ADR; ADR-0020 and ADR-0021 carry the reciprocal
+   "Amended by: ADR-0024" header lines.
 
 3. **The boot `AddressSpace` capability has `READ | WRITE` and no other right.** Those are the rights mapping calls 25
    to 28 and `SYS_THREAD_CONFIGURE` (29) require on an address-space capability. `GRANT` is not needed and is not
