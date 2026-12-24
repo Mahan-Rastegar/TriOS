@@ -526,6 +526,114 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_configured_with_slot_14_uses_the_boot_root_and_blocks_its_return() {
+        let mut k = kernel();
+        let root = satp_root(k.threads[0].satp);
+        const BOOT_L1: u64 = 0x9000_1000;
+        assert!(k.maps.add_boot_space(root, BOOT_L1));
+        let t = make(&mut k, T);
+        assert_eq!(
+            call(
+                &mut k,
+                SYS_THREAD_CONFIGURE,
+                [T, crate::notify::BOOT_SPACE_SLOT as u64, PC, SP]
+            ),
+            ERR_OK
+        );
+        let expected = sv39::satp_value(root, t as u16 + 1);
+        assert_eq!(k.threads[t].satp, expected);
+        assert_eq!((k.threads[t].satp >> 44) & 0xffff, t as u64 + 1);
+        assert_eq!(satp_root(k.threads[t].satp), root);
+        assert_eq!(k.threads[t].space_root, Some(root));
+        assert_eq!(k.threads[t].state, ThreadState::Stopped);
+
+        // `take_dead_space` must recognize the configured thread's own ASID as the same boot
+        // root and keep the boot space while that thread is live.
+        let root_satp = k.threads[0].satp;
+        let other = make(&mut k, T2);
+        k.threads[0].state = ThreadState::Dead;
+        k.threads[other].state = ThreadState::Running;
+        k.threads[other].satp = root_satp + 0x1000;
+        k.current = other;
+        assert_eq!(
+            k.take_dead_space(),
+            None,
+            "a configured thread still uses the boot root"
+        );
+        // Once the configured thread is gone, the dead root thread's space is returned once.
+        k.caps.delete(0, T as usize).unwrap();
+        k.collect_objects();
+        assert_eq!(k.threads[t].state, ThreadState::Inactive);
+        assert_eq!(k.take_dead_space(), Some((0, root_satp)));
+        assert_eq!(k.take_dead_space(), None);
+    }
+
+    #[test]
+    fn deleting_or_revoking_slot_14_keeps_a_thread_configured_in_the_boot_space_alive() {
+        for revoke in [false, true] {
+            let mut k = kernel();
+            let root = satp_root(k.threads[0].satp);
+            const BOOT_L1: u64 = 0x9000_1000;
+            assert!(k.maps.add_boot_space(root, BOOT_L1));
+            let t = make(&mut k, T);
+            assert_eq!(
+                call(
+                    &mut k,
+                    SYS_THREAD_CONFIGURE,
+                    [T, crate::notify::BOOT_SPACE_SLOT as u64, PC, SP]
+                ),
+                ERR_OK
+            );
+            let satp = k.threads[t].satp;
+            if revoke {
+                k.caps
+                    .copy((0, crate::notify::BOOT_SPACE_SLOT), (0, 15), Rights::READ)
+                    .unwrap();
+                assert_eq!(
+                    call(
+                        &mut k,
+                        SYS_CAP_REVOKE,
+                        [crate::notify::BOOT_SPACE_SLOT as u64, 0, 0, 0]
+                    ),
+                    ERR_OK
+                );
+                assert!(k.caps.lookup(0, 15).is_err());
+                assert!(k.caps.lookup(0, crate::notify::BOOT_SPACE_SLOT).is_ok());
+            } else {
+                assert_eq!(
+                    call(
+                        &mut k,
+                        SYS_CAP_DELETE,
+                        [crate::notify::BOOT_SPACE_SLOT as u64, 0, 0, 0]
+                    ),
+                    ERR_OK
+                );
+                assert!(k.caps.lookup(0, crate::notify::BOOT_SPACE_SLOT).is_err());
+            }
+            // The configured thread, root thread and root boot records survive.
+            assert_eq!(k.threads[t].state, ThreadState::Stopped);
+            assert_eq!(k.threads[t].satp, satp);
+            assert_eq!(k.threads[t].space_root, Some(root));
+            assert!(k.caps.lookup(0, T as usize).is_ok());
+            assert_eq!(k.threads[0].state, ThreadState::Running);
+            assert_eq!(k.threads[0].satp, BOOT_SATP);
+            assert!(k.maps.is_space(root));
+            assert!(k.maps.is_boot_space(root));
+            assert_eq!(
+                k.maps.link_of(BOOT_L1),
+                Some(crate::mapping::Link {
+                    space: root,
+                    va: USER_BASE,
+                    level: 1,
+                })
+            );
+            assert!(k.maps.backed_by(&k.caps));
+            assert!(k.maps.invariant_holds());
+            assert!(k.invariant_holds());
+        }
+    }
+
+    #[test]
     fn a_space_is_not_given_back_while_a_later_thread_runs_in_it() {
         let mut k = kernel();
         // Two boot threads; thread 1 has its own space and makes a thread in it.

@@ -799,7 +799,7 @@ mod tests {
     use crate::regions::RegionSet;
     use crate::sched::{
         ERR_SLOT_IN_USE, SYS_CAP_DELETE, SYS_CAP_REVOKE, SYS_FRAME_MAP, SYS_FRAME_UNMAP,
-        SYS_PT_MAP, SYS_PT_UNMAP, SYS_UNTYPED_RETYPE,
+        SYS_PT_MAP, SYS_PT_UNMAP, SYS_THREAD_CONFIGURE, SYS_UNTYPED_RETYPE,
     };
     use crate::testutil::{SimMem, XorShift};
     use crate::untyped::UntypedTable;
@@ -1615,6 +1615,56 @@ mod tests {
         assert!(w.k.maps.backed_by(&w.k.caps));
         assert!(w.k.caps.invariant_holds());
         assert!(w.k.invariant_holds());
+    }
+
+    #[test]
+    fn a_thread_configured_from_slot_14_survives_deleting_or_revoking_the_boot_capability() {
+        for revoke in [false, true] {
+            let mut w = World::with_boot_space();
+            let boot = crate::notify::BOOT_SPACE_SLOT as u64;
+            assert_eq!(w.retype(BIG, 3, 10, 7), ERR_OK);
+            let tid = w.k.caps.lookup(0, 7).unwrap().object as usize;
+            assert_eq!(
+                w.call(
+                    SYS_THREAD_CONFIGURE,
+                    [7, boot, USER_BASE + 0x100, USER_BASE + 0x2000]
+                ),
+                ERR_OK
+            );
+            let expected_satp = sv39::satp_value(BOOT_ROOT_PA, tid as u16 + 1);
+            assert_eq!(w.k.threads[tid].satp, expected_satp);
+            assert_eq!((w.k.threads[tid].satp >> 44) & 0xffff, tid as u64 + 1);
+            assert_eq!(w.k.threads[tid].space_root, Some(BOOT_ROOT_PA));
+            assert_eq!(w.k.threads[tid].state, crate::sched::ThreadState::Stopped);
+
+            if revoke {
+                assert!(w
+                    .k
+                    .caps
+                    .copy(
+                        (0, crate::notify::BOOT_SPACE_SLOT),
+                        (0, SPARE as usize),
+                        Rights::READ,
+                    )
+                    .is_ok());
+                assert_eq!(w.call(SYS_CAP_REVOKE, [boot, 0, 0, 0]), ERR_OK);
+                assert!(w.k.caps.lookup(0, SPARE as usize).is_err());
+            } else {
+                assert_eq!(w.call(SYS_CAP_DELETE, [boot, 0, 0, 0]), ERR_OK);
+                assert!(w.k.caps.lookup(0, crate::notify::BOOT_SPACE_SLOT).is_err());
+            }
+            // The configured thread and root's kernel-owned space/program are untouched.
+            assert!(w.k.caps.lookup(0, 7).is_ok());
+            assert_eq!(w.k.threads[tid].state, crate::sched::ThreadState::Stopped);
+            assert_eq!(w.k.threads[tid].satp, expected_satp);
+            assert_eq!(w.k.threads[tid].space_root, Some(BOOT_ROOT_PA));
+            assert!(w.k.maps.is_space(BOOT_ROOT_PA));
+            assert!(w.k.maps.link_of(BOOT_L1_PA).is_some());
+            assert!(sv39::translate(&w.mem, BOOT_ROOT_PA, USER_BASE).is_some());
+            assert_eq!(w.k.threads[0].state, crate::sched::ThreadState::Running);
+            assert!(w.k.maps.backed_by(&w.k.caps));
+            assert!(w.k.invariant_holds());
+        }
     }
 
     #[test]
