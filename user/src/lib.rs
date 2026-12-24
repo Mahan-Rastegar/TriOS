@@ -111,7 +111,10 @@ pub fn cap_revoke(slot: usize) -> usize {
 /// Kinds of object `untyped_retype` can make.
 pub const KIND_UNTYPED: usize = 1;
 pub const KIND_FRAME: usize = 2;
+/// An endpoint (16 bytes).
 pub const KIND_ENDPOINT: usize = 4;
+/// A notification (kind 5), at least 16 bytes.
+pub const KIND_NOTIFICATION: usize = 5;
 /// A page table (2^12 bytes).
 pub const KIND_PAGE_TABLE: usize = 8;
 /// An address space: its root page table (2^12 bytes).

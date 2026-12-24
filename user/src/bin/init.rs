@@ -14,10 +14,11 @@
 
 use trios::{
     cap_delete, cap_give, cap_info, cap_mint, fence_i, frame_map, frame_unmap, pt_map, pt_unmap,
-    puts, recv, reply_recv, thread_configure, thread_resume, untyped_retype, Message,
+    puts, recv, reply_recv, thread_configure, thread_resume, untyped_retype, wait, Message,
     BOOT_FIRST_FREE_SLOT, BOOT_IRQ_CONTROL, BOOT_SPACE_SLOT, BOOT_THREAD_FIRST, BOOT_UNTYPED_FIRST,
-    BOOT_UNTYPED_MAX, KIND_ADDRESS_SPACE, KIND_ENDPOINT, KIND_FRAME, KIND_PAGE_TABLE, KIND_THREAD,
-    KIND_UNTYPED, MAP_R, MAP_W, MAP_X, RIGHT_WRITE, SYS_EXIT, SYS_PUTC, USER_BASE,
+    BOOT_UNTYPED_MAX, KIND_ADDRESS_SPACE, KIND_ENDPOINT, KIND_FRAME, KIND_NOTIFICATION,
+    KIND_PAGE_TABLE, KIND_THREAD, KIND_UNTYPED, MAP_R, MAP_W, MAP_X, RIGHT_WRITE, SYS_EXIT,
+    SYS_PUTC, SYS_SIGNAL, USER_BASE,
 };
 
 /// The root task's slot for the endpoint it makes: the one empty boot slot left with four
@@ -31,10 +32,15 @@ const CLIENT_SLOT: usize = 1;
 const CLIENT_BADGE: usize = 7;
 
 /// The loader needs at least enough untyped memory for a frame, two page tables, an address
-/// space, a thread and an endpoint (about 18 KiB); 32 KiB leaves room for alignment.
+/// space, a thread, an endpoint and a notification (about 18 KiB); 32 KiB leaves room for
+/// alignment.
 const MIN_UNTYPED_BITS: usize = 15;
 /// First address above root's reserved boot ELF/stack range (ADR-0024).
 const LOAD_VA: usize = 0x4020_0000;
+/// Where the loaded stub finds the notification it signals when it has finished its marker.
+const LOADED_NOTIFY_SLOT: usize = 1;
+/// The bit an unbadged notification capability sets, and what root waits for as success.
+const LOADED_DONE: usize = 1;
 
 /// Pick the smallest boot untyped block big enough for the loader and the endpoint. The
 /// kernel supplies the eight largest blocks, largest first; the smallest of them is the least
@@ -81,10 +87,10 @@ fn free_unused_boot_caps(untyped: usize) {
     }
 }
 
-/// Take five now-empty slots for the frame, level-0 table, level-1 table, new address space
-/// and new thread.
-fn loader_slots(untyped: usize) -> Option<[usize; 5]> {
-    let mut slots = [0usize; 5];
+/// Take six now-empty slots for the frame, level-0 table, level-1 table, new address space,
+/// new thread and the notification the loaded stub signals.
+fn loader_slots(untyped: usize) -> Option<[usize; 6]> {
+    let mut slots = [0usize; 6];
     let mut n = 0;
     for slot in BOOT_UNTYPED_FIRST..BOOT_SPACE_SLOT {
         if slot == untyped || slot == BOOT_THREAD_FIRST {
@@ -125,7 +131,8 @@ unsafe fn emit(at: usize, word: u32) -> usize {
 }
 
 /// Write a position-independent stub into the mapped frame. It uses only `a0`/`a7` and no stack:
-/// it prints a marker with `SYS_PUTC`, then exits with status 0 through `SYS_EXIT`.
+/// it prints a marker with `SYS_PUTC`, signals the notification in slot 1 with `SYS_SIGNAL`, then
+/// exits with status 0 through `SYS_EXIT`.
 ///
 /// # Safety
 ///
@@ -140,6 +147,9 @@ unsafe fn write_stub(va: usize) {
             at = emit(at, addi(10, i32::from(byte)));
             at = emit(at, ECALL);
         }
+        at = emit(at, addi(10, LOADED_NOTIFY_SLOT as i32));
+        at = emit(at, addi(17, SYS_SIGNAL as i32));
+        at = emit(at, ECALL);
         at = emit(at, addi(10, 0));
         at = emit(at, addi(17, SYS_EXIT as i32));
         at = emit(at, ECALL);
@@ -149,14 +159,20 @@ unsafe fn write_stub(va: usize) {
 
 /// Map a frame writable in root's boot space, write the stub, unmap the writable view and run
 /// `fence.i`, then map the frame read-execute in a new address space and start a thread there.
-fn setup_loader(untyped: usize, slots: [usize; 5]) -> bool {
-    let [code_frame, l0_table, l1_table, new_space, new_thread] = slots;
+fn setup_loader(untyped: usize, slots: [usize; 6]) -> bool {
+    let [code_frame, l0_table, l1_table, new_space, new_thread, notify] = slots;
     if untyped_retype(untyped, KIND_FRAME, 12, code_frame) != 0
         || untyped_retype(untyped, KIND_PAGE_TABLE, 12, l0_table) != 0
         || untyped_retype(untyped, KIND_PAGE_TABLE, 12, l1_table) != 0
         || untyped_retype(untyped, KIND_ADDRESS_SPACE, 12, new_space) != 0
         || untyped_retype(untyped, KIND_THREAD, 10, new_thread) != 0
+        || untyped_retype(untyped, KIND_NOTIFICATION, 4, notify) != 0
     {
+        return false;
+    }
+    // Give the loaded thread a write-only notification capability in its slot 1. Its stub
+    // signals that notification, so root can observe a defined successful completion.
+    if cap_give(new_thread, notify, LOADED_NOTIFY_SLOT, RIGHT_WRITE) != 0 {
         return false;
     }
     // Root's boot level-1 table is already recorded; link a fresh level-0 table under it at the
@@ -185,6 +201,12 @@ fn setup_loader(untyped: usize, slots: [usize; 5]) -> bool {
     }
     // The stub uses no stack, so the configured stack pointer is 0.
     if thread_configure(new_thread, new_space, LOAD_VA, 0) != 0 || thread_resume(new_thread) != 0 {
+        return false;
+    }
+    // Wait for the loaded thread to print its marker and signal success. If it faults or skips
+    // the signal, root never reaches the hello server and `make smoke` fails.
+    if wait(notify) != Ok(LOADED_DONE) {
+        puts("[INIT] loaded thread did not signal success\r\n");
         return false;
     }
     true
