@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# 2026-12-24: External review of PROPOSED-4-B and routing of findings
+# 2026-12-24: External reviews of PROPOSED-4-B and PROPOSED-4-C and routing of findings
 
 **Goal:** record the external review of PROPOSED-4-B (`feat/root-own-address-space` at
 `fef475c`) and route every finding to a fix, rejection or escalation before any merge
@@ -30,11 +30,49 @@ S2 is routed to a PROPOSED-4-J follow-up on `test/root-exit-boot-space-host` seq
 the 4-B fix so only one Kernel task writes `src/kernel/src/aspace.rs`. S3 is outside 4-B's
 files and remains pending with the author/Kernel for ADR status updates; S4 is recorded as a
 merge-order rule (merge 4-B with 4-C/4-G or an approved integration and re-run full CI after
-the fix). The remaining external reviews (4-C, 4-G, 4-J, 4-I, 4-H) have still not been run,
-and 4-B must be re-reviewed after its fix.
+the fix). At that point the remaining external reviews (4-G, 4-J, 4-I, 4-H) had not
+been run; PROPOSED-4-C was reviewed next (below). 4-B must be re-reviewed after its fix.
 
 **Next:** open Kernel with the reopened `PROPOSED-4-B-root-own-address-space.md`; after its
 report, open Kernel with PROPOSED-4-J for the S2 cleanup-order check. The human runs external
-review one branch at a time for 4-C, 4-G, 4-J, 4-I and 4-H and re-runs 4-B after the fix.
-After the kernel changes, Atlas re-runs the full integration CI on the new heads. No branch
-was pushed or merged.
+review one branch at a time for 4-G, 4-J, 4-I and 4-H, and re-runs 4-B after the fix. After the
+kernel changes, Atlas re-runs the full integration CI on the new heads. No branch was pushed
+or merged.
+
+## Second review: PROPOSED-4-C (`feat/code-in-new-address-space` at `9441842` cumulative diff)
+
+**Done:** recorded the returned PROPOSED-4-C external review in
+`~/trios-team/board/tasks/PROPOSED-4-C-code-in-new-address-space.md`,
+`~/trios-team/board/tasks/PROPOSED-4-B-root-own-address-space.md` (added the reviewer's
+`MapState::collect` check to B1 and the boot-table `invariant_holds` note) and
+`~/trios-team/board/tasks/ROADMAP-PLAN.md`. The review returned:
+
+- **B1 BLOCKING — inherited from 4-B:** `remove_space_records` drops records/unlinks surviving
+  untyped tables but leaves live PTE entries; tests at `aspace.rs:634`/`:654` even assert
+  `PTE_V` stays set. The reviewer asks to check `MapState::collect` for the same issue on
+  retyped spaces. Commit `9441842` itself changes only `user/src/bin/init.rs` and
+  `user/src/lib.rs`; the cumulative diff is because 4-C is based on unmerged 4-B.
+- **S1 — inherited from 4-B:** threads configured via slot 14 / ASID recognition by
+  `take_dead_space` are untested; if configure builds a different ASID it could be blocking.
+  Routed to 4-B.
+- **S2 — new, on 4-C:** the root loader at `user/src/bin/init.rs:167` checks only that
+  `thread_resume` returned 0 and never observes the `[LOADER]` marker or the loaded thread's
+  exit, so a faulting or missing stub would still let hello start and `make smoke` pass.
+  Routed to Kernel on `feat/code-in-new-address-space` (or a proposed Testing task if a smoke
+  script check is needed, since 4-C excludes `scripts/**`).
+- **S3 — inherited:** the cleanup call in `ffi.rs:498` is untested (this is 4-B's S2).
+  Routed to the PROPOSED-4-J follow-up.
+- **S4 — new, on 4-C:** `emit`/`write_stub` are safe fns that write to any address.
+  Routed to Kernel on 4-C to make them `unsafe fn` or constrain the address; no unconfirmed
+  unsafe outside the confirmed user-space `write_volatile`/`fence.i` scope.
+- **S5 — docs/escalate:** ADR says `proposed` and says implementation branches update specs
+  while tasks defer docs to 4-I. Covered by PROPOSED-4-I specs plus pending author/Kernel ADR
+  status updates; no 4-C edit.
+- **NOTEs:** cumulative diff scope confirmed; `notify.rs:247` `insert_root` result; missing
+  `invariant_holds` boot-table rule; `fence.i` single-hart scope (record in 4-I/T5.8 and
+  revisit before SMP); 4-B/4-C need 4-G. The reviewer ran no builds/tests and had no repo.
+
+**Next:** sequentially open Kernel with 4-B (fix or disprove B1, S1 tests, notes), then 4-C
+(fix S2 and S4 after the 4-B fix), then PROPOSED-4-J (cleanup-order test). The human still
+runs external review for 4-G, 4-J, 4-I and 4-H and re-reviews 4-B/4-C after fixes. No merge
+while B1 stands; no branch pushed or merged.
