@@ -17,3 +17,4 @@ One dated file per working session: goal, what was done, what broke, what was le
 | 2026-12-24 | [PROPOSED-4-B reopened work checked](2026-12-24-proposed-4b-reopened-work.md) |
 | 2026-12-24 | [Phase 4 integration check on the reopened report heads](2026-12-24-phase-4-integration-check.md) |
 | 2026-12-24 | [Author review of all six Phase 4 bundles](2026-12-24-author-review-six-bundles.md) |
+| 2026-12-24 | [`a3` boot slot rule: Option A selected](2026-12-24-a3-option-a-decision.md) |
