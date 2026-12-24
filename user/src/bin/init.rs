@@ -61,6 +61,10 @@ fn pick_untyped() -> Option<usize> {
 
 /// Keep only the boot capabilities the root task needs (the chosen untyped block, the client
 /// thread, its boot space) and free the rest for the loader (ADR-0024 point 7).
+///
+/// Deleting an unused boot `Untyped` capability frees its slot and leaves that memory unreachable:
+/// no other capability names the block, so nothing can retype it again. Keeping it would only
+/// occupy a slot the loader needs for its objects.
 fn free_unused_boot_caps(untyped: usize) {
     for slot in BOOT_UNTYPED_FIRST..BOOT_UNTYPED_FIRST + BOOT_UNTYPED_MAX {
         if slot != untyped {
@@ -109,24 +113,38 @@ const ECALL: u32 = 0x0000_0073;
 const J_LOOP: u32 = 0x0000_006f;
 
 /// Write one instruction word at `at` and return the next word address.
-fn emit(at: usize, word: u32) -> usize {
-    // SAFETY: `at` is inside the one page mapped writable at `LOAD_VA` for the loader's write.
+///
+/// # Safety
+///
+/// `at` must be 4-byte aligned and point to four bytes of a mapping the caller made writable and
+/// exclusively owns; no other thread may access those bytes at the same time.
+unsafe fn emit(at: usize, word: u32) -> usize {
+    // SAFETY: the caller guarantees `at` is aligned and names four writable, unshared bytes.
     unsafe { core::ptr::write_volatile(at as *mut u32, word) };
     at + 4
 }
 
 /// Write a position-independent stub into the mapped frame. It uses only `a0`/`a7` and no stack:
 /// it prints a marker with `SYS_PUTC`, then exits with status 0 through `SYS_EXIT`.
-fn write_stub(va: usize) {
-    let mut at = emit(va, addi(17, SYS_PUTC as i32));
-    for &byte in b"[LOADER] code in a new address space ran\r\n" {
-        at = emit(at, addi(10, i32::from(byte)));
+///
+/// # Safety
+///
+/// `va` must be 4-byte aligned and start a page mapped writable and owned exclusively by the
+/// caller; the stub is shorter than one page and no other thread may access it meanwhile.
+unsafe fn write_stub(va: usize) {
+    // SAFETY: the caller guarantees the page at `va` is writable and exclusively owned, and the
+    // caller's page is large enough for the fixed stub.
+    unsafe {
+        let mut at = emit(va, addi(17, SYS_PUTC as i32));
+        for &byte in b"[LOADER] code in a new address space ran\r\n" {
+            at = emit(at, addi(10, i32::from(byte)));
+            at = emit(at, ECALL);
+        }
+        at = emit(at, addi(10, 0));
+        at = emit(at, addi(17, SYS_EXIT as i32));
         at = emit(at, ECALL);
+        let _ = emit(at, J_LOOP);
     }
-    at = emit(at, addi(10, 0));
-    at = emit(at, addi(17, SYS_EXIT as i32));
-    at = emit(at, ECALL);
-    let _ = emit(at, J_LOOP);
 }
 
 /// Map a frame writable in root's boot space, write the stub, unmap the writable view and run
@@ -148,7 +166,9 @@ fn setup_loader(untyped: usize, slots: [usize; 5]) -> bool {
     {
         return false;
     }
-    write_stub(LOAD_VA);
+    // SAFETY: `LOAD_VA` is the page just mapped writable in root's own space, and no other thread
+    // maps `code_frame` yet.
+    unsafe { write_stub(LOAD_VA) };
     // Remove the writable view completely (page, then its now-empty table) before making it
     // executable elsewhere, and order instruction fetch after the stores (ADR-0024 point 6).
     if frame_unmap(BOOT_SPACE_SLOT, LOAD_VA) != 0 || pt_unmap(BOOT_SPACE_SLOT, LOAD_VA, 0) != 0 {
