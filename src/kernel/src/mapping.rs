@@ -1170,12 +1170,41 @@ mod tests {
         w.build(BIG);
         w.link_both();
         assert_eq!(w.call(SYS_FRAME_MAP, [FRAME, SPACE, PAGE_VA, RW]), ERR_OK);
+        let l0 = w.object(L0);
+        let leaf = l0 + ((PAGE_VA >> 12) & 0x1ff) * 8;
+        assert_ne!(w.mem.read_u64(leaf) & sv39::PTE_V, 0);
         assert_eq!(w.call(SYS_CAP_DELETE, [SPACE, 0, 0, 0]), ERR_OK);
         assert_eq!(w.k.maps.mapping_count(), 0);
-        // A new space, the same two tables: nothing of the old mapping may show through.
+        assert_eq!(w.k.maps.link_of(w.object(L1)), None);
+        assert_eq!(w.k.maps.link_of(l0), None);
+        // Collect forgot the dead space and unlinked the tables that keep their capabilities;
+        // it did not write them, so the old leaf is still in the untyped table memory.
+        assert!(w.k.caps.lookup(0, L1 as usize).is_ok());
+        assert!(w.k.caps.lookup(0, L0 as usize).is_ok());
+        assert_ne!(
+            w.mem.read_u64(leaf) & sv39::PTE_V,
+            0,
+            "collect does not write the dead space's tables"
+        );
+        // A new space, the same two tables: relinking through SYS_PT_MAP must clear both tables
+        // so nothing of the old mapping shows through.
         assert_eq!(w.retype(BIG, 9, 12, SPACE), ERR_OK);
         w.link_both();
+        let new_space = w.object(SPACE);
         assert_eq!(w.translate(PAGE_VA), None);
+        assert_eq!(
+            w.mem.read_u64(leaf) & sv39::PTE_V,
+            0,
+            "relinking cleared the table"
+        );
+        assert_eq!(w.k.maps.mapping_count(), 0);
+        assert_eq!(w.k.maps.mapping_at(new_space, PAGE_VA), None);
+        assert_eq!(
+            w.call(SYS_FRAME_UNMAP, [SPACE, PAGE_VA, 0, 0]),
+            ERR_NOT_MAPPED
+        );
+        assert!(w.k.maps.backed_by(&w.k.caps));
+        assert!(w.k.maps.invariant_holds());
     }
 
     #[test]
@@ -1447,6 +1476,67 @@ mod tests {
         assert_eq!(w.k.threads[0].state, crate::sched::ThreadState::Running);
         assert!(w.k.maps.backed_by(&w.k.caps));
         assert!(w.k.invariant_holds());
+    }
+
+    #[test]
+    fn boot_cleanup_with_a_surviving_table_is_cleared_when_relinked() {
+        let mut w = World::with_boot_space();
+        let boot = crate::notify::BOOT_SPACE_SLOT as u64;
+        assert_eq!(w.retype(BIG, 8, 12, 7), ERR_OK);
+        assert_eq!(w.retype(BIG, 2, 12, FRAME), ERR_OK);
+        let table = w.object(7);
+        let frame = frame_base(w.object(FRAME));
+        assert_eq!(w.call(SYS_PT_MAP, [7, boot, BOOT_RESERVED_END, 0]), ERR_OK);
+        assert_eq!(
+            w.call(SYS_FRAME_MAP, [FRAME, boot, BOOT_RESERVED_END, RW]),
+            ERR_OK
+        );
+        assert_eq!(
+            sv39::translate(&w.mem, BOOT_ROOT_PA, BOOT_RESERVED_END),
+            Some((frame, Perm::USER_RW))
+        );
+        let leaf = table + ((BOOT_RESERVED_END >> 12) & 0x1ff) * 8;
+        assert_ne!(w.mem.read_u64(leaf) & sv39::PTE_V, 0);
+
+        // This is the cleanup ffi runs before destroy_user_space: capabilities and records
+        // naming the boot space go, while untyped table/frame capabilities and memory stay.
+        w.k.purge_boot_space(BOOT_ROOT_PA);
+        assert!(w.k.caps.lookup(0, crate::notify::BOOT_SPACE_SLOT).is_err());
+        assert_eq!(w.k.caps.lookup(0, 7).unwrap().kind, ObjectType::PageTable);
+        assert_eq!(
+            w.k.caps.lookup(0, FRAME as usize).unwrap().kind,
+            ObjectType::Frame
+        );
+        assert!(!w.k.maps.is_space(BOOT_ROOT_PA));
+        assert_eq!(w.k.maps.link_of(BOOT_L1_PA), None);
+        assert_eq!(w.k.maps.link_of(table), None);
+        assert_eq!(w.k.maps.mapping_count(), 0);
+        assert_ne!(
+            w.mem.read_u64(leaf) & sv39::PTE_V,
+            0,
+            "cleanup leaves the untyped table memory alone"
+        );
+
+        // Link the surviving untyped table into another address space through SYS_PT_MAP.
+        assert_eq!(w.retype(BIG, 9, 12, SPACE), ERR_OK);
+        assert_eq!(w.retype(BIG, 8, 12, L1), ERR_OK);
+        assert_eq!(w.call(SYS_PT_MAP, [L1, SPACE, USER_BASE, 1]), ERR_OK);
+        assert_eq!(w.call(SYS_PT_MAP, [7, SPACE, BOOT_RESERVED_END, 0]), ERR_OK);
+        let new_space = w.object(SPACE);
+        assert_eq!(sv39::translate(&w.mem, new_space, BOOT_RESERVED_END), None);
+        assert_eq!(
+            w.mem.read_u64(leaf) & sv39::PTE_V,
+            0,
+            "relinking cleared the surviving table"
+        );
+        assert_eq!(w.k.maps.mapping_count(), 0);
+        assert_eq!(w.k.maps.mapping_at(new_space, BOOT_RESERVED_END), None);
+        assert_eq!(
+            w.call(SYS_FRAME_UNMAP, [SPACE, BOOT_RESERVED_END, 0, 0]),
+            ERR_NOT_MAPPED
+        );
+        assert!(w.k.maps.backed_by(&w.k.caps));
+        assert!(w.k.maps.invariant_holds());
     }
 
     #[test]

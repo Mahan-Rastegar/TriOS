@@ -1018,6 +1018,211 @@ mod tests {
     }
 
     #[test]
+    fn plan_untyped_memory_is_never_returned_to_the_pool_or_cleared_before_destruction() {
+        let mut mem = SimMem::default();
+        let mut input = crate::dtb::DtbMemory::empty();
+        input.add_ram(0x8000_0000, 128 << 20);
+        let kernel = Range {
+            start: 0x8020_0000,
+            end: image().image_end,
+        };
+        let dtb = Some(Range {
+            start: 0x87e0_0000,
+            end: 0x87e0_2000,
+        });
+        let mut plan = Box::new(crate::meminit::MemoryPlan::new());
+        crate::meminit::plan(&input, kernel, dtb, &mut plan).expect("plan builds");
+        crate::meminit::verify(&plan, &input, kernel, dtb).expect("plan verifies");
+        let pool = plan.pool;
+        assert_eq!(pool.start, image().image_end);
+        let mut fa = Box::new(FrameAllocator::new());
+        fa.init(pool.start, pool.len()).unwrap();
+        let before_kernel = fa.free_count();
+        let kroot =
+            build_kernel_map(&mut mem, &mut *fa, &image(), plan.usable.ranges(), &[]).unwrap();
+        let after_kernel = fa.free_count();
+        assert!(after_kernel < before_kernel);
+
+        // Untyped memory as the real plan places it: outside the pool, page 0 as a table and
+        // page 1 as a frame.
+        let block = plan.untyped.blocks()[0];
+        assert!(block.bits >= 13, "untyped block too small: {block:?}");
+        let untyped_l0 = block.base;
+        let untyped_page = block.base + PAGE_SIZE;
+        assert!(untyped_l0 >= pool.end);
+        assert!(untyped_page >= pool.end);
+        assert!(!(pool.start..pool.end).contains(&untyped_l0));
+        assert!(!(pool.start..pool.end).contains(&untyped_page));
+
+        let (bytes, _) = program();
+        let (space, _) = build_user_space_elf(&mut mem, &mut *fa, kroot, &bytes, 1).unwrap();
+        let after_build = fa.free_count();
+        assert_eq!(after_kernel - after_build, PROGRAM_FRAMES);
+        let boot_l1 = sv39::pte_pa(mem.read_u64(space.root + (USER_BASE >> 30) * 8));
+
+        let mut k = KernelState::new();
+        assert!(k.maps.add_boot_space(space.root, boot_l1));
+        assert!(k.maps.add_table(untyped_l0));
+        assert!(k
+            .caps
+            .insert_root(
+                0,
+                crate::notify::BOOT_SPACE_SLOT,
+                Cap {
+                    kind: ObjectType::AddressSpace,
+                    object: space.root,
+                    rights: Rights(Rights::READ.0 | Rights::WRITE.0),
+                    badge: 0,
+                },
+            )
+            .is_ok());
+        assert!(k
+            .caps
+            .copy((0, crate::notify::BOOT_SPACE_SLOT), (1, 3), Rights::READ)
+            .is_ok());
+        assert!(k
+            .caps
+            .insert_root(
+                0,
+                1,
+                Cap {
+                    kind: ObjectType::PageTable,
+                    object: untyped_l0,
+                    rights: Rights::ALL,
+                    badge: 0,
+                },
+            )
+            .is_ok());
+        assert!(k
+            .caps
+            .insert_root(
+                0,
+                2,
+                Cap {
+                    kind: ObjectType::Frame,
+                    object: frame_object(untyped_page, 12),
+                    rights: Rights::ALL,
+                    badge: 0,
+                },
+            )
+            .is_ok());
+        assert_eq!(
+            k.maps
+                .link(untyped_l0, space.root, mapping::BOOT_RESERVED_END, 0),
+            Ok(mapping::Link {
+                space: space.root,
+                va: mapping::BOOT_RESERVED_END,
+                level: 0,
+            })
+        );
+        let m = Mapping {
+            space: space.root,
+            va: mapping::BOOT_RESERVED_END,
+            frame: untyped_page,
+            size: mapping::PAGE,
+            perm: MAP_R,
+            cap: crate::caps::CapSpace::index_of(0, 2).unwrap(),
+        };
+        assert_eq!(k.maps.map(m), Ok(()));
+        assert!(mapping::apply(
+            &mut mem,
+            kroot,
+            Event::LinkTable {
+                root: space.root,
+                va: mapping::BOOT_RESERVED_END,
+                level: 0,
+                table: untyped_l0,
+            }
+        ));
+        assert!(mapping::apply(
+            &mut mem,
+            kroot,
+            Event::MapPage {
+                root: space.root,
+                va: mapping::BOOT_RESERVED_END,
+                pa: untyped_page,
+                size: mapping::PAGE,
+                perm: MAP_R,
+            }
+        ));
+        let leaf = untyped_l0 + ((mapping::BOOT_RESERVED_END >> 12) & 0x1ff) * 8;
+        assert_eq!(
+            sv39::translate(&mem, space.root, mapping::BOOT_RESERVED_END),
+            Some((untyped_page, Perm::USER_RO))
+        );
+        assert!(k.maps.backed_by(&k.caps));
+
+        // Boot-space cleanup forgets capabilities and records, but does not free the pool's
+        // frames, write or clear the untyped table, or return untyped addresses to the pool.
+        k.purge_boot_space(space.root);
+        assert_eq!(fa.free_count(), after_build, "purge frees no frames");
+        assert_ne!(mem.read_u64(leaf) & sv39::PTE_V, 0);
+        assert_eq!(
+            sv39::translate(&mem, space.root, mapping::BOOT_RESERVED_END),
+            Some((untyped_page, Perm::USER_RO)),
+            "the untyped mapping stays until destruction"
+        );
+        assert_eq!(
+            fa.free(untyped_l0),
+            Err(crate::frames::FrameError::OutOfRange)
+        );
+        assert_eq!(
+            fa.free(untyped_page),
+            Err(crate::frames::FrameError::OutOfRange)
+        );
+        assert_eq!(fa.free_count(), after_build, "refused frees change nothing");
+        assert_eq!(k.caps.lookup(0, 1).unwrap().object, untyped_l0);
+        assert_eq!(
+            k.caps.lookup(0, 2).unwrap().object,
+            frame_object(untyped_page, 12)
+        );
+        assert!(!k.maps.is_space(space.root));
+        assert_eq!(k.maps.link_of(untyped_l0), None);
+        assert_eq!(k.maps.mapping_count(), 0);
+        assert!(!k.maps.has_removals());
+        assert!(k.maps.invariant_holds());
+        assert!(k.maps.backed_by(&k.caps));
+
+        // Destruction returns only the pool frames the space took, once. The untyped table and
+        // frame remain outside the pool and their memory is not written or cleared.
+        let program_pa = sv39::translate(&mem, space.root, USER_BASE).unwrap().0;
+        assert_eq!(
+            destroy_user_space(&mut mem, &mut *fa, space),
+            PROGRAM_FRAMES
+        );
+        assert_eq!(fa.free_count(), after_kernel);
+        assert_eq!(
+            fa.free(program_pa),
+            Err(crate::frames::FrameError::NotAllocated),
+            "a kernel-taken frame is returned once"
+        );
+        assert_eq!(fa.free_count(), after_kernel);
+        assert_eq!(
+            fa.free(untyped_l0),
+            Err(crate::frames::FrameError::OutOfRange)
+        );
+        assert_eq!(
+            fa.free(untyped_page),
+            Err(crate::frames::FrameError::OutOfRange)
+        );
+        assert_eq!(fa.free_count(), after_kernel);
+        assert_ne!(mem.read_u64(leaf) & sv39::PTE_V, 0);
+        assert_eq!(
+            sv39::translate(&mem, space.root, mapping::BOOT_RESERVED_END),
+            None
+        );
+        assert_eq!(destroy_user_space(&mut mem, &mut *fa, space), 0);
+        assert_eq!(fa.free_count(), after_kernel);
+        assert!(fa.invariant_holds());
+        assert!(sv39::translate(&mem, kroot, 0x8020_0000).is_some());
+        assert_eq!(
+            k.caps.lookup(0, 1).unwrap().object,
+            untyped_l0,
+            "untyped capabilities survive destruction"
+        );
+    }
+
+    #[test]
     fn space_ids_and_frames_can_be_reused_after_destroy() {
         let (mut mem, mut fa, kroot) = kernel();
         let (bytes, _) = program();
