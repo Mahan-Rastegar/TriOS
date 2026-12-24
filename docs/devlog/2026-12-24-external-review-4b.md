@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# 2026-12-24: External reviews of PROPOSED-4-B, PROPOSED-4-C and PROPOSED-4-G and routing of findings
+# 2026-12-24: External reviews of PROPOSED-4-B, 4-C, 4-G, 4-J and 4-I and routing of findings
 
 **Goal:** record the external review of PROPOSED-4-B (`feat/root-own-address-space` at
 `fef475c`) and route every finding to a fix, rejection or escalation before any merge
@@ -172,5 +172,64 @@ The human still runs external review for 4-I and 4-H. No branch pushed or merged
 real-placement root-exit test, the 2 MiB boot-space reap test, assertion reconciliation with
 the 4-B fix, the cleanup-order mutation check, ASID/pending-removal and `SPACE_COST`
 coverage. Re-review 4-B, 4-C, 4-G and 4-J after fixes and re-run full integration CI. The
-human still runs external review for 4-I and 4-H. No branch pushed or merged; `master` stays
+human still runs external review for 4-H. No branch pushed or merged; `master` stays
 at `e5c71f0`.
+
+## Fifth review: PROPOSED-4-I (`docs/phase-4-specs-adr-0024` at `f269bbd` cumulative diff)
+
+**Done:** recorded the returned PROPOSED-4-I external review in
+`~/trios-team/board/tasks/PROPOSED-4-I-spec-updates.md`,
+`~/trios-team/board/tasks/PROPOSED-4-B-root-own-address-space.md`,
+`~/trios-team/board/tasks/PROPOSED-4-C-code-in-new-address-space.md`,
+`~/trios-team/board/tasks/PROPOSED-4-J-root-exit-boot-space-host-test.md` and
+`~/trios-team/board/tasks/ROADMAP-PLAN.md`. The review brief used the cumulative
+`master...docs/phase-4-specs-adr-0024` diff (the branch base is `9441842`). The review
+returned **B1/B2 BLOCKING**, S1–S3 SHOULD FIX and NOTEs:
+
+- **B1 BLOCKING — stale page-table entries survive boot-space cleanup (inherited from
+  4-B).** Root gives another thread the boot-space capability, a page table T and a frame F;
+  that thread maps F through T; root exits; the purge forgets the mapping but T still points
+  to F; the thread links T into its own space and F is accessible with no record, so revoking
+  F cannot unmap it. Reviewer says this is a real leak unless linking zeroes the table (that
+  code was not in the diff), notes the `aspace.rs` test asserts the entry stays valid and the
+  relink test never translates through the new space, and asks to clear entries during purge
+  or zero on link, add a relink test expecting no translation, and check `MapState::collect`,
+  which also skips table writes for dead spaces. Routed to PROPOSED-4-B B1/B2 (Atlas code
+  reading notes `mapping::apply` zeroes on `Event::LinkTable`, but boot-cleanup and `collect`
+  relink/translate tests are required).
+- **B2 BLOCKING — ADR/spec status disagreement and cumulative-diff scope confusion.**
+  ADR-0024 still says `proposed` and calls ADR-0023 `proposed`; ADR-0023 says `proposed`;
+  ADR-0020/0021 lack `Amended by: ADR-0024`; meanwhile `docs/spec/index.md`,
+  `address-spaces.md` and `capabilities.md` call ADR-0023/0024 accepted. The author accepted
+  both on 2026-12-22, so the ADR file headers are stale; ADR files are outside 4-I's allowed
+  files and Atlas ownership, so this is **escalated to the author/human** (update headers or
+  authorize Kernel). The separate claim that the diff violates scope by changing an ADR,
+  `src/**` and `user/**` is **rejected with evidence**: own commits `27e6297`/`f269bbd` diff
+  from base `9441842` touch only the eight allowed `docs/spec/*.md` files (+152/-43); the
+  cumulative diff includes base ADR-0024 `bb3f3e9` and 4-B/4-C code. Re-review docs from base
+  `9441842`.
+- **S1 — cleanup wiring untested:** duplicate of 4-B S2 / 4-C S3 / 4-G S1 / 4-J S1; routed to
+  4-J after the 4-B fix.
+- **S2 — frame-return test too easy:** duplicate of 4-G B1 / 4-J B1 / 4-B B1; untyped table
+  and frame sit outside the pool, allocator cannot take them back; routed to 4-B proof/test
+  and 4-J real boot-plan placement test.
+- **S3 — loader demo may not be checked:** `boot-protocol.md` says the loaded thread prints
+  its marker and exits, but no script change asserts the `[LOADER]` marker. Atlas checked
+  `scripts/smoke-test.sh` at `f269bbd`: default `EXPECT` and marker counts do not include
+  `[LOADER]`, so plain `make smoke` would pass if the loaded thread never ran. Routed to
+  PROPOSED-4-C S2 (already reopened to make loader success observable in allowed files or
+  report a Testing smoke-script task; `scripts/smoke-test.sh` is outside 4-C's files).
+  Escalated to the human for Testing ownership if a script change is needed.
+- **NOTEs:** `give_boot_caps` ignores a failed slot-14 insert (same as 4-B's `notify.rs`
+  NOTE, already routed there); `init` deletes the other boot untyped capabilities—fine for
+  the demo, optional comment on 4-C. Reviewer found no fault in reserved-range boundaries,
+  the `a3` formula for 0 to 4 threads, or protection of the kernel level-1 link.
+- **Not checked:** reviewer only had the diff; ran no tests, `make license-check` or
+  `git diff --check`; could not read page-table linking, `destroy_user_space`, the smoke
+  script, ADR-0023 or the 4-F report, so could not confirm every stale 4-F note was resolved.
+
+**Next:** 4-I needs the author/human to fix the ADR-0020/0021/0023/0024 status headers (or
+authorize Kernel), after which its docs diff can be re-reviewed from base `9441842`; no spec
+file change was requested by this review. B1/S1/S2/S3 are already routed to 4-B, 4-C and 4-J.
+Open Kernel with the reopened 4-B task first, then 4-C, then 4-J; the human still runs
+external review for PROPOSED-4-H. No branch pushed or merged; `master` stays `e5c71f0`.
