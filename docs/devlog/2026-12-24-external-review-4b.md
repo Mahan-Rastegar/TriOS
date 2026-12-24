@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# 2026-12-24: External reviews of PROPOSED-4-B and PROPOSED-4-C and routing of findings
+# 2026-12-24: External reviews of PROPOSED-4-B, PROPOSED-4-C and PROPOSED-4-G and routing of findings
 
 **Goal:** record the external review of PROPOSED-4-B (`feat/root-own-address-space` at
 `fef475c`) and route every finding to a fix, rejection or escalation before any merge
@@ -74,5 +74,46 @@ or merged.
 
 **Next:** sequentially open Kernel with 4-B (fix or disprove B1, S1 tests, notes), then 4-C
 (fix S2 and S4 after the 4-B fix), then PROPOSED-4-J (cleanup-order test). The human still
-runs external review for 4-G, 4-J, 4-I and 4-H and re-reviews 4-B/4-C after fixes. No merge
-while B1 stands; no branch pushed or merged.
+runs external review for 4-J, 4-I and 4-H and re-reviews 4-B/4-C after fixes (4-G was
+reviewed next; below). No merge while B1 stands; no branch pushed or merged.
+
+## Third review: PROPOSED-4-G (`test/adr-0024-ktest` at `f93328e` cumulative diff)
+
+**Done:** recorded the returned PROPOSED-4-G external review in
+`~/trios-team/board/tasks/PROPOSED-4-G-adr-0024-ktest.md`,
+`~/trios-team/board/tasks/PROPOSED-4-B-root-own-address-space.md`,
+`~/trios-team/board/tasks/PROPOSED-4-C-code-in-new-address-space.md`,
+`~/trios-team/board/tasks/PROPOSED-4-J-root-exit-boot-space-host-test.md` and
+`~/trios-team/board/tasks/ROADMAP-PLAN.md`. The review returned:
+
+- **B1 BLOCKING (unconfirmed) — inherited cleanup/untyped-memory concern:** purge clears
+  capabilities and `MapState` records but writes no PTEs, so `destroy_user_space` still walks
+  user tables linked in the boot space; the test's untyped pages at `0x9000_0000` are outside
+  the pool, so it does not prove real untyped pages are safe. Reviewer asks to show
+  `destroy_user_space`/`FrameSource::free` cannot accept untyped memory or clear those PTEs,
+  and add a test with untyped memory placed as the real boot plan places it.
+- **S1 — cleanup-call test:** no test fails if the purge call is deleted; needs a root-exit
+  test through `reap_dead_spaces`. Same as 4-B S2 / 4-C S3.
+- **S2 — rejected with evidence:** reviewer claims removing `space.boot ||` from
+  `MapState::collect` leaves checks 75–78 passing and the ktest comment at `user/ktest.S:297–300`
+  is wrong for the space record. Testing's mutation M2 removed that exemption and
+  `make ktest` failed check 76 (`dead, should be alive: 19`); `threads.rs::is_doomed` kills the
+  live child in the boot space when `MapState` loses the space after check 73's delete runs
+  `collect_objects`. The comment holds for both the space record and the kernel level-1
+  table; check 75 is a harmless second delete. No Testing edit required.
+- **S3 — docs:** specs/ABI not updated in this branch and ADR still `proposed`; covered by
+  PROPOSED-4-I's eight `docs/spec/*.md` edits (including `syscall-abi.md`) plus pending
+  author/Kernel ADR status updates.
+- **S4 — cumulative diff confirmed:** base is `bb3f3e9` (ADR-0024) + `fef475c` (4-B) + the two
+  4-G commits `fab97aa`/`f93328e`, which touch only `user/ktest.S`.
+- **NOTEs:** `mapping.rs:243` `reserved` covers every boot space while comment/ADR say root
+  only (routed to 4-B to align); `notify.rs:247` already with 4-B; `ktest.S:251` check 44
+  would pass without the reservation due to the kernel-table flag, while checks 40/42/43
+  discriminate (Testing mutations M1a/M1c/M1b). Reviewer did not read the frame allocator,
+  `destroy_user_space`, `take_dead_space`, boot untyped plan, ASID handling, pending removals,
+  `scripts/ktest.sh`, 4-J or mutation reports, and ran no tests.
+
+**Next:** B1 extends 4-B (Kernel proof/test; real-placement cleanup test), and 4-J adds the
+real-boot-plan placement plus the cleanup-order mutation check after the 4-B fix. 4-G needs
+no Testing edit but its cumulative branch must be re-reviewed after the 4-B fix is included.
+The human still runs external review for 4-J, 4-I and 4-H. No branch pushed or merged.
