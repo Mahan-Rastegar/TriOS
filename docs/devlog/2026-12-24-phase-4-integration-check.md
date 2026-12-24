@@ -67,3 +67,22 @@ the author or Kernel outside the task files. The optional Testing smoke-script
 `[LOADER]` assertion is no longer required for 4-C S2 and remains a non-blocking
 question of whether to file or omit it. No merge while re-reviews and the
 PROPOSED-4-B/PROPOSED-4-J fixes are open.
+
+## ADR header update (same day)
+
+The four ADR headers were updated on separate branch `docs/adr-status-headers` at
+`b0f20be` (commit `docs: mark ADR-0023 and ADR-0024 accepted in headers`, based on
+`bb3f3e9`): `docs/adr/0023-threads-from-untyped-memory.md` and
+`docs/adr/0024-root-task-own-address-space.md` now record acceptance on
+2026-12-22, ADR-0024's dependency on ADR-0023 reads accepted, and
+`docs/adr/0020-root-task-boot-capabilities.md` and
+`docs/adr/0021-giving-capabilities-to-boot-threads.md` carry the reciprocal
+`Amended by: ADR-0024` header lines (four files, +11/-7). Atlas checked the header
+text, `git diff --check` (exit 0) and `make license-check` (exit 0, `spdx: OK`),
+and merged the branch into the scratch integration tree without conflict at
+`95cf35d` (docs-only change; the full CI set previously passed at `51f200c` and no
+code or build file changed). This resolves the status-disagreement part of
+PROPOSED-4-I B2; it remains pending external re-review and no branch was pushed or
+merged. Board task files and `ROADMAP-PLAN.md` were updated to record the
+resolution, and the six review bundles under `~/trios-team/review-PROPOSED-4-*.md`
+were regenerated from the updated task files.
