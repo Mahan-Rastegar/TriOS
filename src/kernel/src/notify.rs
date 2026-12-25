@@ -185,8 +185,14 @@ impl KernelState {
     /// * slot `BOOT_SPACE_SLOT` (14): the `AddressSpace` capability for root's own boot space
     ///   with `READ | WRITE` rights (ADR-0024);
     /// * `a0` = how many untyped capabilities, `a1` = the first untyped slot, `a2` = the
-    ///   interrupt control slot, `a3` = the first slot that is still empty (never 14),
-    ///   `a4` = how many thread capabilities.
+    ///   interrupt control slot, `a3` = the lowest-numbered slot that is still empty on entry,
+    ///   after all these boot capabilities (including slot 14) are installed, `a4` = how many
+    ///   thread capabilities.
+    ///
+    /// `a3` is only an entry-time value: it is never reserved and never slot 14, which is
+    /// occupied on entry. A root task with fewer than eight untyped capabilities or fewer than
+    /// four thread capabilities gets the earlier hole in slots 1 to 8 or 10 to 13; slot 15 is
+    /// always left empty under the current boot limits.
     ///
     /// Meant to be called once, at boot, when every block is still in the table as the boot plan
     /// made it: later, objects made by retyping would be given out as well.
@@ -250,15 +256,18 @@ impl KernelState {
                 .is_ok(),
             "root's boot AddressSpace capability must fit slot {BOOT_SPACE_SLOT}"
         );
+        // `a3` is the lowest-numbered slot still empty after all boot capabilities, including
+        // slot 14, are installed. With at most 15 boot capabilities slot 15 is always empty, so
+        // `None` is unreachable under the current fixed limits; fail boot loudly rather than
+        // report an occupied slot if that ever changes.
+        let Some(first_empty) = self.caps.first_empty(root) else {
+            panic!("root's boot capability table has no empty slot for a3");
+        };
         let x = &mut self.threads[root].frame.x;
         x[10] = given as u64;
         x[11] = BOOT_UNTYPED_FIRST as u64;
         x[12] = BOOT_IRQ_CONTROL as u64;
-        x[13] = if threads < BOOT_THREAD_MAX {
-            (BOOT_THREAD_FIRST + threads) as u64
-        } else {
-            (BOOT_SPACE_SLOT + 1) as u64
-        };
+        x[13] = first_empty as u64;
         x[14] = threads as u64;
     }
 
@@ -994,14 +1003,19 @@ mod tests {
 
     // ---- the root task's boot capabilities (task T4.8, ADR-0020) ----
 
-    /// The first free slot of the root task in the kernels below: thread 1 has a capability in slot
-    /// `BOOT_THREAD_FIRST`.
+    /// A free slot in the root task's table in the kernels below (thread 1 has a capability in
+    /// slot `BOOT_THREAD_FIRST`, so slot 11 is empty).
     const FREE_SLOT: usize = BOOT_THREAD_FIRST + 1;
 
-    /// A kernel whose boot table holds one block for each size in `bits`, in this order.
-    fn kernel_with_blocks(bits: &[u32]) -> KernelState {
+    /// A kernel with `other + 1` boot threads and one block for each size in `bits`, in this
+    /// order. Thread 0 is the root task.
+    fn kernel_with_boot_layout(bits: &[u32], other: usize) -> KernelState {
+        let entries: Vec<u64> = (0..=other).map(|i| 0x1000 * (i as u64 + 1)).collect();
         let mut k = KernelState::new();
-        k.init(&[0x1000, 0x2000]);
+        k.init(&entries);
+        if bits.is_empty() {
+            return k;
+        }
         let mut r = crate::regions::RegionSet::new();
         for (i, &b) in bits.iter().enumerate() {
             // Each region is one block, aligned to its size, and far from its neighbours.
@@ -1013,6 +1027,11 @@ mod tests {
         assert_eq!(t.blocks().len(), bits.len(), "one block per region");
         k.load_untyped(&t);
         k
+    }
+
+    /// A kernel whose boot table holds one block for each size in `bits`, in this order.
+    fn kernel_with_blocks(bits: &[u32]) -> KernelState {
+        kernel_with_boot_layout(bits, 1)
     }
 
     /// Size in bits of the untyped capability in `slot` of thread 0.
@@ -1077,6 +1096,11 @@ mod tests {
         }
         // The interrupt control is always in its own slot.
         assert!(k.caps.lookup(0, BOOT_IRQ_CONTROL).is_ok());
+        assert_eq!(
+            k.threads[0].frame.x[13], 4,
+            "with three untyped blocks, slot 4 is the lowest empty slot"
+        );
+        assert!(k.caps.lookup(0, 4).is_err());
         assert!(k.invariant_holds());
     }
 
@@ -1329,8 +1353,12 @@ mod tests {
             .collect();
         assert_eq!(objects, [1, 3, 4, 5]);
         let x = k.threads[0].frame.x;
-        assert_eq!((x[13], x[14]), ((BOOT_SPACE_SLOT + 1) as u64, 4));
-        assert!(k.caps.lookup(0, BOOT_SPACE_SLOT + 1).is_err());
+        assert_eq!(
+            (x[13], x[14]),
+            (1, 4),
+            "no untyped blocks are loaded, so slot 1 is the lowest empty slot"
+        );
+        assert!(k.caps.lookup(0, 1).is_err());
         let boot = k.caps.lookup(0, BOOT_SPACE_SLOT).unwrap();
         assert_eq!(
             (boot.kind, boot.object, boot.rights),
@@ -1344,7 +1372,7 @@ mod tests {
     }
 
     #[test]
-    fn boot_slot_14_and_a3_follow_adr_0024_for_zero_to_four_thread_caps() {
+    fn boot_slot_14_and_a3_follow_option_a_for_zero_to_four_thread_caps() {
         // Thread 0 is the root task; `other` is the number of other boot threads, 0 to 4.
         for other in 0..=BOOT_THREAD_MAX {
             let entries = vec![0x1000; other + 1];
@@ -1354,12 +1382,10 @@ mod tests {
             k.give_boot_caps(0);
             let x = k.threads[0].frame.x;
             assert_eq!(x[14], other as u64, "a4 counts the Thread capabilities");
-            let first_empty = if other < BOOT_THREAD_MAX {
-                BOOT_THREAD_FIRST + other
-            } else {
-                BOOT_SPACE_SLOT + 1
-            };
-            assert_eq!(x[13], first_empty as u64, "other = {other}");
+            assert_eq!(
+                x[13], 1,
+                "no untyped blocks are loaded, so slot 1 is the lowest empty slot (other = {other})"
+            );
             assert_ne!(x[13], BOOT_SPACE_SLOT as u64, "a3 never names slot 14");
             // Slots 0 to 13 keep their boot meanings: self, interrupt control and other threads.
             assert_eq!(k.caps.lookup(0, 0).unwrap().kind, ObjectType::Thread);
@@ -1372,7 +1398,7 @@ mod tests {
                 ObjectType::IrqControl
             );
             assert!(
-                k.caps.lookup(0, first_empty).is_err(),
+                k.caps.lookup(0, 1).is_err(),
                 "a3 is the first empty slot (other = {other})"
             );
             let boot = k.caps.lookup(0, BOOT_SPACE_SLOT).unwrap();
@@ -1389,6 +1415,170 @@ mod tests {
             assert!(k.caps.invariant_holds());
             assert!(k.invariant_holds());
         }
+    }
+
+    #[test]
+    fn boot_a3_is_the_lowest_empty_slot_for_zero_to_eight_blocks_and_zero_to_four_threads() {
+        for a0 in 0..=BOOT_UNTYPED_MAX {
+            let bits: Vec<u32> = (0..a0).map(|i| 12 + i as u32).collect();
+            for a4 in 0..=BOOT_THREAD_MAX {
+                let mut k = kernel_with_boot_layout(&bits, a4);
+                k.threads[0].satp = crate::sv39::satp_value(0x9000_0000, 1);
+                k.give_boot_caps(0);
+                let x = k.threads[0].frame.x;
+                assert_eq!((x[10], x[14]), (a0 as u64, a4 as u64), "a0={a0}, a4={a4}");
+                let expected = if a0 < BOOT_UNTYPED_MAX {
+                    BOOT_UNTYPED_FIRST + a0
+                } else if a4 < BOOT_THREAD_MAX {
+                    BOOT_THREAD_FIRST + a4
+                } else {
+                    BOOT_SPACE_SLOT + 1
+                };
+                assert_eq!(x[13], expected as u64, "a0={a0}, a4={a4}");
+                assert_ne!(x[13], BOOT_SPACE_SLOT as u64, "a3 never names slot 14");
+                for slot in 0..expected {
+                    assert!(
+                        k.caps.lookup(0, slot).is_ok(),
+                        "a0={a0}, a4={a4}: slot {slot} must be occupied"
+                    );
+                }
+                assert!(
+                    k.caps.lookup(0, expected).is_err(),
+                    "a0={a0}, a4={a4}: a3 slot {expected} must be empty"
+                );
+                // Slots 0 to 13 keep their meanings.
+                assert_eq!(k.caps.lookup(0, 0).unwrap().kind, ObjectType::Thread);
+                for slot in BOOT_UNTYPED_FIRST..BOOT_UNTYPED_FIRST + a0 {
+                    assert_eq!(
+                        k.caps.lookup(0, slot).unwrap().kind,
+                        ObjectType::Untyped,
+                        "a0={a0}, a4={a4}: untyped slot {slot}"
+                    );
+                }
+                assert_eq!(
+                    k.caps.lookup(0, BOOT_IRQ_CONTROL).unwrap().kind,
+                    ObjectType::IrqControl
+                );
+                for i in 0..a4 {
+                    let c = k.caps.lookup(0, BOOT_THREAD_FIRST + i).unwrap();
+                    assert_eq!(
+                        (c.kind, c.object),
+                        (ObjectType::Thread, (i + 1) as u64),
+                        "a0={a0}, a4={a4}: thread capability {i}"
+                    );
+                }
+                let boot = k.caps.lookup(0, BOOT_SPACE_SLOT).unwrap();
+                assert_eq!(
+                    (boot.kind, boot.object, boot.rights),
+                    (
+                        ObjectType::AddressSpace,
+                        crate::threads::satp_root(k.threads[0].satp),
+                        Rights(Rights::READ.0 | Rights::WRITE.0)
+                    ),
+                    "a0={a0}, a4={a4}: slot 14 is root's boot AddressSpace"
+                );
+                assert!(k.caps.invariant_holds());
+                assert!(k.invariant_holds());
+            }
+        }
+    }
+
+    #[test]
+    fn boot_a3_skips_sparse_untyped_and_thread_holes() {
+        for a4 in 0..=BOOT_THREAD_MAX {
+            for &a0 in &[0usize, 3, 7] {
+                let bits: Vec<u32> = (0..a0).map(|i| 12 + i as u32).collect();
+                let mut k = kernel_with_boot_layout(&bits, a4);
+                k.give_boot_caps(0);
+                let x = k.threads[0].frame.x;
+                assert_eq!(x[13], (1 + a0) as u64, "a0={a0}, a4={a4}");
+                assert!(k.caps.lookup(0, 1 + a0).is_err());
+                for slot in (1 + a0)..=BOOT_UNTYPED_MAX {
+                    assert!(
+                        k.caps.lookup(0, slot).is_err(),
+                        "a0={a0}, a4={a4}: untyped hole {slot} must stay empty"
+                    );
+                }
+                for slot in BOOT_THREAD_FIRST..BOOT_THREAD_FIRST + a4 {
+                    assert!(
+                        k.caps.lookup(0, slot).is_ok(),
+                        "a0={a0}, a4={a4}: thread slot {slot} must be occupied"
+                    );
+                }
+                for slot in (BOOT_THREAD_FIRST + a4)..BOOT_SPACE_SLOT {
+                    assert!(
+                        k.caps.lookup(0, slot).is_err(),
+                        "a0={a0}, a4={a4}: thread hole {slot} must stay empty"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a3_can_be_used_deleted_and_reused_and_slot_14_becomes_ordinary_when_deleted() {
+        // Three untyped blocks fill slots 1..=3 and two thread caps fill 10..=11; a3 is slot 4.
+        let mut k = kernel_with_boot_layout(&[13, 20, 15], 2);
+        k.give_boot_caps(0);
+        assert_eq!(k.threads[0].frame.x[13], 4);
+        assert_eq!(k.caps.first_empty(0), Some(4));
+        let cur = k.current;
+        let f = &mut k.threads[cur].frame;
+        f.x[17] = SYS_UNTYPED_RETYPE;
+        f.x[10] = BOOT_UNTYPED_FIRST as u64;
+        f.x[11] = 4; // endpoint
+        f.x[12] = 4; // 2^4 bytes
+        f.x[13] = 4; // a3
+        k.handle_trap(SCAUSE_ECALL_FROM_U, 0);
+        assert_eq!(result(&k, 0).0, ERR_OK);
+        assert_eq!(k.caps.lookup(0, 4).unwrap().kind, ObjectType::Endpoint);
+        assert_eq!(k.caps.first_empty(0), Some(5));
+        call(&mut k, SYS_CAP_DELETE, 4, 0);
+        assert_eq!(result(&k, 0).0, ERR_OK);
+        assert_eq!(
+            k.caps.first_empty(0),
+            Some(4),
+            "the freed a3 slot is the first empty slot again"
+        );
+        assert_eq!(irq_get_call(&mut k, BOOT_IRQ_CONTROL as u64, 5, 4), ERR_OK);
+        assert_eq!(k.caps.lookup(0, 4).unwrap().kind, ObjectType::Irq);
+        // With all lower slots occupied, deleting slot 14 makes it an ordinary empty slot.
+        let full_bits: [u32; BOOT_UNTYPED_MAX] = [12, 13, 14, 15, 16, 17, 18, 19];
+        let mut k = kernel_with_boot_layout(&full_bits, BOOT_THREAD_MAX);
+        k.give_boot_caps(0);
+        assert_eq!(k.threads[0].frame.x[13], 15);
+        assert!(k.caps.delete(0, BOOT_SPACE_SLOT).is_ok());
+        assert_eq!(
+            k.caps.first_empty(0),
+            Some(BOOT_SPACE_SLOT),
+            "deleted slot 14 is reusable"
+        );
+        assert_eq!(
+            irq_get_call(&mut k, BOOT_IRQ_CONTROL as u64, 5, BOOT_SPACE_SLOT as u64),
+            ERR_OK
+        );
+        assert_eq!(
+            k.caps.lookup(0, BOOT_SPACE_SLOT).unwrap().kind,
+            ObjectType::Irq
+        );
+    }
+
+    #[test]
+    fn first_empty_finds_holes_in_untyped_and_thread_slot_ranges() {
+        let full_bits: [u32; BOOT_UNTYPED_MAX] = [12, 13, 14, 15, 16, 17, 18, 19];
+        let mut k = kernel_with_boot_layout(&full_bits, BOOT_THREAD_MAX);
+        k.give_boot_caps(0);
+        assert_eq!(k.caps.first_empty(0), Some(15));
+        assert!(k.caps.delete(0, 5).is_ok());
+        assert_eq!(k.caps.first_empty(0), Some(5));
+        assert!(k.caps.delete(0, 12).is_ok());
+        assert_eq!(
+            k.caps.first_empty(0),
+            Some(5),
+            "the hole in 1..=8 is lower than the hole in 10..=13"
+        );
+        assert_eq!(irq_get_call(&mut k, BOOT_IRQ_CONTROL as u64, 5, 5), ERR_OK);
+        assert_eq!(k.caps.first_empty(0), Some(12));
     }
 
     #[test]

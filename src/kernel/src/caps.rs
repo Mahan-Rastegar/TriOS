@@ -161,6 +161,16 @@ impl CapSpace {
         self.slots[i].cap.ok_or(CapError::EmptySlot)
     }
 
+    /// The lowest-numbered empty slot in a thread's table, or `None` when all `CSLOTS` slots
+    /// hold capabilities.
+    pub fn first_empty(&self, space: usize) -> Option<usize> {
+        if space >= MAX_THREADS {
+            return None;
+        }
+        let base = space * CSLOTS;
+        (0..CSLOTS).find(|&slot| self.slots[base + slot].cap.is_none())
+    }
+
     /// Put a new root capability into an empty slot. Only the kernel does this (boot, object
     /// creation); user code can only derive from what it holds.
     pub fn insert_root(&mut self, space: usize, slot: usize, cap: Cap) -> Result<(), CapError> {
@@ -490,6 +500,27 @@ mod tests {
             c.insert_root(MAX_THREADS, 0, ep(8)),
             Err(CapError::OutOfRange)
         );
+    }
+
+    #[test]
+    fn first_empty_finds_the_lowest_empty_slot_and_none_when_full() {
+        let mut c = CapSpace::new();
+        for slot in 0..CSLOTS {
+            assert_eq!(c.first_empty(0), Some(slot));
+            c.insert_root(0, slot, ep(slot as u64)).unwrap();
+        }
+        assert_eq!(c.first_empty(0), None, "a full table has no empty slot");
+        assert_eq!(c.first_empty(1), Some(0), "tables are separate");
+        assert_eq!(c.first_empty(MAX_THREADS), None, "no such table");
+        c.delete(0, 11).unwrap();
+        assert_eq!(c.first_empty(0), Some(11));
+        c.delete(0, 4).unwrap();
+        assert_eq!(c.first_empty(0), Some(4), "the lowest empty slot wins");
+        c.insert_root(0, 4, ep(4)).unwrap();
+        assert_eq!(c.first_empty(0), Some(11));
+        c.insert_root(0, 11, ep(11)).unwrap();
+        assert_eq!(c.first_empty(0), None);
+        assert!(c.invariant_holds());
     }
 
     #[test]
